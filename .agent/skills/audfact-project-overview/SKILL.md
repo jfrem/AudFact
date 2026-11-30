@@ -143,7 +143,7 @@ Pipeline event-driven sobre Redis Streams (post AUDIT-013/014/015). Cada etapa e
    ├─ DocumentPolicyEngine: COINCIDE/VALOR_DISTINTO/NO_ENCONTRADO/OMITIDO/NO_CONCLUYENTE
    ├─ valida por separado mapping (orquestador) y contenido (extractor)
    ├─ mapping inválido genera hallazgo MAP sin pasar por Gemini
-   ├─ SemanticMatchJudge como fallback de homologación semántica contextual (productos y personas)
+   ├─ planificación/resolución semántica asíncrona v2 vía `SemanticEvaluationWorker` + `SemanticBatchContract` (productos y personas)
    └─ cuando docs_done + docs_rejected >= docs_total y docs_evaluated >= docs_total, encola `rules_evaluated` mediante `AuditPersistenceQueue`
 
 7. AuditPersistenceWorker (group: persistence, default Compose ×12 réplicas)

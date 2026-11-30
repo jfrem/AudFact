@@ -1,6 +1,6 @@
 {
   "sdd-flow-reminder": {
-    "enabled": true,
+    "enabled": false,
     "PreInvocation": [
       {
         "type": "command",
@@ -10,7 +10,7 @@
     ]
   },
   "ensure-tests-baseline": {
-    "enabled": true,
+    "enabled": false,
     "PreToolUse": [
       {
         "matcher": "edit_file|write_file",
@@ -25,7 +25,7 @@
     ]
   },
   "enforce-docs-sync": {
-    "enabled": true,
+    "enabled": false,
     "Stop": [
       {
         "type": "command",

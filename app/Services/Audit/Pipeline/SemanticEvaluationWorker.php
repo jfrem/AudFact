@@ -91,7 +91,7 @@ final class SemanticEvaluationWorker extends AuditEventConsumer
         }
         if ($pairs !== []) {
             $gateway = $this->gateway->withTask($task, $this->quota ?? new GeminiQuotaBudget($this->redis), new FairAuditTaskQueue($this->redis, AuditExecutionConfig::fromEnv()));
-            $judge = new SemanticMatchJudge($gateway, $this->redis);
+            $judge = new SemanticMatchJudge($gateway);
             $pairs = array_slice($pairs, 0, AuditExecutionConfig::MAX_PAIRS);
             while (true) {
                 try {

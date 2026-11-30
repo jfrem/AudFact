@@ -17,32 +17,6 @@ use PHPUnit\Framework\TestCase;
 
 final class DocumentPolicyEngineTest extends TestCase
 {
-    public function testPermanentBatchResponseCannotFallBackToMoreIndividualRequests(): void
-    {
-        // Arrange:
-        $gateway = $this->createMock(\App\Services\Audit\GeminiGateway::class);
-        $gateway->method('requestBody')->willReturn([]);
-        $gateway->expects(self::once())->method('sendPrebuiltBody')->willReturn([
-            'candidates' => [['finishReason' => 'MAX_TOKENS']],
-        ]);
-        $gateway->expects(self::once())->method('invalidateTaskResponses')->with(false);
-        $gateway->expects(self::never())->method('sendWithStructuredOutput');
-        $redis = $this->createStub(\Core\RedisClient::class);
-        $redis->method('isAvailable')->willReturn(false);
-        $engine = new DocumentPolicyEngine(new \App\Services\Audit\SemanticMatchJudge($gateway, $redis));
-        $state = self::baseState('DISPENSA', [self::field('NombreArticulo', 'S')], [
-            'header' => [], 'items' => [['NombreArticulo' => 'AAAAAA'], ['NombreArticulo' => 'BBBBBB']],
-        ]);
-        $payload = self::payload('DISPENSA', [], [['NombreArticulo' => 'XXXXXX']]);
-
-        // Assert:
-        self::expectException(\App\Services\Audit\GeminiResponseException::class);
-        self::expectExceptionMessage('GEMINI_RESPONSE_OUTPUT_TRUNCATED');
-
-        // Act:
-        $engine->evaluate($state, $payload);
-    }
-
     // ─── Helpers ──────────────────────────────────────────────────────────────
 
     private static function field(
@@ -2451,10 +2425,10 @@ final class DocumentPolicyEngineTest extends TestCase
      */
     public function testSemanticResolveT3PlanIsInvariantAndCachedPlansResolve(): void
     {
-        // Arrange: valores fijos tomados antes del cambio de producción.
+        // Arrange: valores fijos actualizados tras SemanticBatchContract::promptHash().
         $expectedPlans = [
             'dos_filas_tres_docs' => [
-                '24bd8cf691c914dd1084767120469a909c32727ba5333a38fe71cacf0f0a1268',
+                'efe2e29175e2d76437285c0c7e1123accef1dde204fd6bc71ff144ee71959a91',
                 'a39554ce87fc05365b137670521853a722847b3bef6e8d5c0ca367609d622f3d',
                 [
                     ['CABERGOLINA 0.5MG FCO*4 TABLETA -> CABERGOLINA TAB 0,5 MG', 'CABERGOLINA 0.5MG FCO*4 TABLETA -> METFORMINA TAB 850 MG', 'CABERGOLINA 0.5MG FCO*4 TABLETA -> LOSARTAN TAB 50 MG'],
@@ -2462,7 +2436,7 @@ final class DocumentPolicyEngineTest extends TestCase
                 ],
             ],
             'tres_filas_tres_docs' => [
-                'c3c753ef11c3cd8c93878881f997a53df4b97f3a5db74f94fe0ee006bd34a9aa',
+                'd190a814cceb0de0b336213f3aa9b4be910267761ff5305104c803f400ec0383',
                 'a70be2afb4c1368e2143e1144018350ded6f845b274281a5fc648264d463d36b',
                 [
                     ['ALFA 10MG TABLETA -> MOLX 10 MG', 'ALFA 10MG TABLETA -> MOLY 30 MG', 'ALFA 10MG TABLETA -> MOLZ 20 MG'],

@@ -87,7 +87,7 @@ final class SemanticEvaluationStore
                 $candidate['context'],
                 $purpose->value,
                 $snapshot['versions'],
-                SemanticBatchContract::promptVersionFor($purpose),
+                SemanticBatchContract::promptHash($purpose),
                 $schemaHash,
             ]));
             $candidate['cache_hash'] = $cacheHash;

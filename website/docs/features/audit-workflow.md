@@ -6,6 +6,8 @@ Pipeline distribuido que audita dispensaciones farmacéuticas usando `DisId` com
 
 ## Fuentes de Verdad
 
+- Implementación 2026-11-30 (`clean-rebuild-policy`): `SemanticBatchContract` unifica el schema JSON de `PRODUCT` y `PERSON` en `{pair_id, is_match, reasoning}`, reemplaza las constantes manuales de versión por `promptHash($purpose)` (SHA-256 automático de `systemInstruction`, aislando cada propósito en Redis sin acoplamiento) y evalúa `PRODUCT` exclusivamente por principio activo y concentración (ignorando presentación, forma farmacéutica, posología, vía de administración, marca y empaque), restaurando `document_context` en el prompt `PERSON`.
+
 - Control de carga 2026-10-16: nuevas descargas se pausan al 90% de bytes o
   entradas de caché y reanudan al 70% de ambos límites; revisión cada1000ms con
   poda de reservas vencidas. La recuperación pendiente y extracción continúan.
@@ -229,7 +231,7 @@ La policy no compara un item aislado contra toda la factura. Antes de evaluar, `
 
 - `TipoCampo=B` + `TipoDato=quantity`: suma cantidades de todos los items de FDV y del documento.
 - `TipoDato=trace_token`: compara sets completos de trazabilidad (`Lote`, seriales) y persiste `valoresFuenteVerdad` / `valoresDocumento`.
-- `TipoDato=article_name`: aplica emparejamiento biyectivo (*Greedy Bipartite Matching*) en 3 fases (normalización léxica directa / substring, similitud léxica $\ge 0.82$, y desempate semántico con `SemanticMatchJudge` y caché de 30d en Redis) garantizando asignación 1:1 sin reutilización de ítems y reportando artículos faltantes en entregas multi-ítem ($N \ge 2$).
+- `TipoDato=article_name`: aplica emparejamiento suryectivo en 3 fases (normalización léxica directa / substring / Jaccard, similitud léxica $\ge 0.82$, y resolución semántica asíncrona v2 vía `SemanticMatchResolver` → `SemanticEvaluationWorker` + `SemanticBatchContract`) reportando artículos faltantes en entregas multi-ítem ($N \ge 2$).
 - Campos escalares de cabecera no sumables ni set-based con múltiples valores distintos quedan `NO_CONCLUYENTE` por ambigüedad.
 
 Caso de regresion cubierto: `D13260500540` con dos items debe producir `Lote={5D03364,5G00989}`, `CantidadEntregada=7` y `CantidadPrescrita=30` como `COINCIDE`.

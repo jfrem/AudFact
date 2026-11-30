@@ -997,7 +997,6 @@ final class RulesEvaluationWorker extends AuditEventConsumer
             'source_event'       => $event->toArray(),
             'versions'           => [
                 'model'      => (string) \Core\Env::get('GEMINI_MODEL', 'gemini-3.8-flash'),
-                'prompt'     => \App\Services\Audit\SemanticBatchContract::VERSION,
                 'rules'      => $event->versionRules,
                 'normalizer' => $event->versionNormalizer,
                 'extractor'  => $event->versionExtractor,

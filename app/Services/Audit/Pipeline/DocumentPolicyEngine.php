@@ -10,7 +10,6 @@ use App\Services\Audit\AuditFindingResult;
 use App\Services\Audit\AuditFindingRules;
 use App\Services\Audit\AuditSeverity;
 use App\Services\Audit\DocumentQuality;
-use App\Services\Audit\SemanticMatchJudge;
 use App\Services\Audit\SemanticMatchResolver;
 use App\Services\Audit\SemanticCandidateCollector;
 use App\Services\Audit\ResolvedSemanticResolver;
@@ -771,7 +770,7 @@ class DocumentPolicyEngine
      * Cascada de 3 niveles por par (f_i, d_j):
      *   1. Normalización léxica directa o contención de substring.
      *   2. Similitud léxica ≥ umbral semántico.
-     *   3. SemanticMatchJudge (Gemini con caché Redis 30d).
+     *   3. SemanticMatchResolver (recolección/resolución v2 vía SemanticEvaluationWorker + SemanticBatchContract).
      *
      * Cobertura suryectiva: cada artículo entregado en FDV debe estar respaldado
      * por alguna línea del documento de prescripción/soporte (N filas de bodega
@@ -849,79 +848,39 @@ class DocumentPolicyEngine
             }
         }
 
-        // Fase 3: SemanticMatchJudge para los no emparejados
-        // Estrategia: para cada artículo FDV huérfano, elegir el mejor candidato doc
-        // por Jaccard y enviar TODOS los pares en un solo request batch al LLM.
-        // Si el batch falla o el resolver no soporta batch, degradar a evaluación individual.
+        // Fase 3: Resolución semántica para los no emparejados (planificación v2 / veredictos resueltos)
+        // El orden de candidatos de cada fila depende solo del estado previo a la Fase 3 (INV-1).
         if ($this->semanticJudge !== null) {
             $docContextStr = $this->buildDocumentContextSummary($context, $field);
             $lastReasoningByFdv = [];
-
-            // Construir pares huérfanos: cada FDV → top-1 doc por prioridad (excluir ya emparejados)
-            // El orden de candidatos de cada fila depende solo del estado previo a la Fase 3 (INV-1).
             $assignedBeforeSemantic = $matchedFdv;
-            $orphanPairs = [];
+
             foreach ($fdvArticles as $fi => $fdvOriginal) {
                 if (isset($matchedFdv[$fi])) {
                     continue;
                 }
                 $candidates = $this->rankUnmatchedCandidates($fdvOriginal, $docArticles, $unmatchedSet, $assignedBeforeSemantic);
-                if ($candidates === []) {
-                    continue;
-                }
-                $bestDocIdx = array_key_first($candidates);
-                $orphanPairs[] = [
-                    'fi' => $fi,
-                    'di' => $bestDocIdx,
-                    'expected' => $fdvOriginal,
-                    'actual' => $docArticles[$bestDocIdx],
-                ];
-            }
 
-            // Intentar evaluación batch (1 sola llamada LLM para todos los pares)
-            $batchResolved = $this->tryBatchSemanticMatch($orphanPairs, $docContextStr, $context, $field, $tipoCampo);
-
-            if ($batchResolved !== null) {
-                // Batch exitoso: asignar resultados
-                foreach ($batchResolved as $pairResult) {
-                    if ($pairResult['is_match']) {
-                        $matchedFdv[$pairResult['fi']] = $pairResult['di'];
-                    } else {
-                        $lastReasoningByFdv[$pairResult['fi']] = $pairResult['reasoning'] ?? null;
+                foreach ($candidates as $di => $jaccardScore) {
+                    $judgeResult = $this->semanticJudge->evaluate($fdvOriginal, $docArticles[$di], array_merge($context, [
+                        'semantic_row_index' => $fi,
+                        'field' => $field,
+                        'tipoCampo' => $tipoCampo,
+                        'tipoDato' => AuditFieldValueType::ARTICLE_NAME->value,
+                        'call_purpose' => SemanticMatchPurpose::PRODUCT->value,
+                        'document_context' => $docContextStr,
+                    ]));
+                    if (is_array($judgeResult['gemini_metrics'] ?? null)) {
+                        $this->semanticMetrics[] = $judgeResult['gemini_metrics'];
                     }
-                }
-                if (is_array($batchResolved['_gemini_metrics'] ?? null)) {
-                    $this->semanticMetrics[] = $batchResolved['_gemini_metrics'];
-                }
-            } else {
-                // Fallback: evaluación individual con prioridad estricta de 3 niveles
-                foreach ($fdvArticles as $fi => $fdvOriginal) {
-                    if (isset($matchedFdv[$fi])) {
-                        continue;
+                    if (($judgeResult['cache_hit'] ?? false) === true) {
+                        $this->semanticCacheHits++;
                     }
-                    $candidates = $this->rankUnmatchedCandidates($fdvOriginal, $docArticles, $unmatchedSet, $assignedBeforeSemantic);
-
-                    foreach ($candidates as $di => $jaccardScore) {
-                        $judgeResult = $this->semanticJudge->evaluate($fdvOriginal, $docArticles[$di], array_merge($context, [
-                            'semantic_row_index' => $fi,
-                            'field' => $field,
-                            'tipoCampo' => $tipoCampo,
-                            'tipoDato' => AuditFieldValueType::ARTICLE_NAME->value,
-                            'call_purpose' => SemanticMatchJudge::PURPOSE_PRODUCT_MATCH,
-                            'document_context' => $docContextStr,
-                        ]));
-                        if (is_array($judgeResult['gemini_metrics'] ?? null)) {
-                            $this->semanticMetrics[] = $judgeResult['gemini_metrics'];
-                        }
-                        if (($judgeResult['cache_hit'] ?? false) === true) {
-                            $this->semanticCacheHits++;
-                        }
-                        if ($judgeResult['is_match']) {
-                            $matchedFdv[$fi] = $di;
-                            break;
-                        }
-                        $lastReasoningByFdv[$fi] ??= $judgeResult['reasoning'] ?? null;
+                    if ($judgeResult['is_match']) {
+                        $matchedFdv[$fi] = $di;
+                        break;
                     }
+                    $lastReasoningByFdv[$fi] ??= $judgeResult['reasoning'] ?? null;
                 }
             }
         }
@@ -982,96 +941,6 @@ class DocumentPolicyEngine
 
         return $reasoningParts !== [] ? ' Motivo: ' . implode(' | ', $reasoningParts) : '';
     }
-
-    /**
-     * Evalúa pares de artículos huérfanos en un solo request batch al LLM.
-     *
-     * Delega a SemanticMatchJudge::evaluateBatch() que gestiona el contrato
-     * SemanticBatchContract, el despacho vía GeminiGateway y la validación de respuesta.
-     * Si el judge no soporta batch o la llamada falla, retorna null para
-     * activar el fallback individual.
-     *
-     * @param  array<int,array{fi:int,di:int,expected:string,actual:string}> $orphanPairs
-     * @return array<int,array{fi:int,di:int,is_match:bool}>|null  null = usar fallback individual
-     */
-    private function tryBatchSemanticMatch(
-        array $orphanPairs,
-        string $docContextStr,
-        array $context,
-        string $field,
-        string $tipoCampo
-    ): ?array {
-        if ($orphanPairs === [] || !($this->semanticJudge instanceof SemanticMatchJudge)) {
-            return null;
-        }
-
-        // Construir pares con formato SemanticBatchContract
-        $batchPairs = [];
-        $pairMap = []; // pair_id → orphanPair index
-        foreach ($orphanPairs as $idx => $pair) {
-            $pairId = hash('sha256', json_encode([
-                $field, $pair['fi'], $pair['di'], $pair['expected'], $pair['actual'],
-            ], JSON_THROW_ON_ERROR));
-            $batchPairs[] = [
-                'pair_id' => $pairId,
-                'expected' => $pair['expected'],
-                'actual' => $pair['actual'],
-                'purpose' => SemanticMatchPurpose::PRODUCT->value,
-                'context' => ['document_context' => $docContextStr],
-            ];
-            $pairMap[$pairId] = $idx;
-        }
-
-        if (count($batchPairs) > AuditExecutionConfig::MAX_PAIRS) {
-            return null;
-        }
-
-        try {
-            $requestContext = array_filter(
-                array_intersect_key($context, array_flip([
-                    'audit_id', 'document_id', 'dis_det_nro', 'document_type',
-                ])),
-                static fn(mixed $v): bool => $v !== null,
-            );
-            $requestContext['field'] = $field;
-            $requestContext['batch_size'] = count($batchPairs);
-            $requestContext['source'] = 'DocumentPolicyEngine::tryBatchSemanticMatch';
-
-            // evaluateBatch gestiona: SemanticBatchContract, size check, sendPrebuiltBody, validate
-            $batchResult = $this->semanticJudge->evaluateBatch($batchPairs, $requestContext);
-
-            // Mapear resultados (pair_id → fi/di) de vuelta a índices del motor
-            $output = [];
-            foreach ($batchResult['results'] as $pairId => $result) {
-                $idx = $pairMap[$pairId] ?? null;
-                if ($idx === null) {
-                    continue;
-                }
-                $output[] = [
-                    'fi' => $orphanPairs[$idx]['fi'],
-                    'di' => $orphanPairs[$idx]['di'],
-                    'is_match' => $result['is_match'],
-                ];
-            }
-
-            if (is_array($batchResult['request_metric'] ?? null)) {
-                $output['_gemini_metrics'] = $batchResult['request_metric'];
-            }
-
-            return $output;
-        } catch (\App\Services\Audit\GeminiResponseException $error) {
-            throw $error;
-        } catch (\Throwable $e) {
-            \Core\Logger::warning('DocumentPolicyEngine: batch semantic match failed, degrading to individual', [
-                'error_class' => $e::class,
-                'pairs_count' => count($batchPairs),
-                'field' => $field,
-            ]);
-            return null;
-        }
-    }
-
-
 
     /**
      * Prioriza y ordena candidatos documentales para resolución semántica según política de 3 niveles:
@@ -1206,9 +1075,9 @@ class DocumentPolicyEngine
 
         if ($this->semanticJudge !== null && $valueType->allowsSemanticGeminiFallback()) {
             $callPurpose = match ($valueType) {
-                AuditFieldValueType::PERSON_NAME  => SemanticMatchJudge::PURPOSE_PERSON_MATCH,
-                AuditFieldValueType::ARTICLE_NAME => SemanticMatchJudge::PURPOSE_PRODUCT_MATCH,
-                default                           => SemanticMatchJudge::PURPOSE_PRODUCT_MATCH,
+                AuditFieldValueType::PERSON_NAME  => SemanticMatchPurpose::PERSON->value,
+                AuditFieldValueType::ARTICLE_NAME => SemanticMatchPurpose::PRODUCT->value,
+                default                           => SemanticMatchPurpose::PRODUCT->value,
             };
             $docContextStr = $this->buildDocumentContextSummary($context, $field);
             $judgeResult = $this->semanticJudge->evaluate($fdvValue, $docValue, array_merge($context, [
