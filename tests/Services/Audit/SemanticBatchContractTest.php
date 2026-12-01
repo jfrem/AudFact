@@ -139,6 +139,10 @@ final class SemanticBatchContractTest extends TestCase
         // Assert:
         self::assertStringContainsString('principio activo y concentración', $gateway->system);
         self::assertStringContainsString('Ignora presentación, forma farmacéutica, posología, vía de administración, marca, empaque', $gateway->system);
+        self::assertStringContainsString('concentración porcentual explícita', $gateway->system);
+        self::assertStringContainsString('dispositivos médicos o insumos sin principio activo', $gateway->system);
+        self::assertStringContainsString('especificación técnica', $gateway->system);
+        self::assertStringContainsString('ignora marca comercial o modelo del equipo cuando aparezca solo en uno de los lados', $gateway->system);
         self::assertSame($personSchema, $productSchema);
         self::assertSame(['pair_id', 'is_match', 'reasoning'], array_keys($schemaProperties));
     }

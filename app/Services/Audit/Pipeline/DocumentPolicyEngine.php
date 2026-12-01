@@ -279,7 +279,15 @@ class DocumentPolicyEngine
         }
 
         $valueType = $this->fieldValueTypeFromConfig($fieldConfig);
-        $docResolution = FieldValueResolver::resolveDocumentValue($canonicalField, $valueType, $fields, $items);
+        $effectiveItems = $items;
+        if ($valueType->isQuantitySummable()) {
+            $codeFields = array_keys(array_filter(
+                (array) ($context['indexed_fields'] ?? []),
+                static fn(array $cfg): bool => strtolower(trim((string) ($cfg['tipoDato'] ?? ''))) === AuditFieldValueType::CODE->value
+            ));
+            $effectiveItems = FieldValueResolver::filterItemsMatchingSourceTruthCodes($items, $sourceTruth, $codeFields);
+        }
+        $docResolution = FieldValueResolver::resolveDocumentValue($canonicalField, $valueType, $fields, $effectiveItems);
         if ($valueType === AuditFieldValueType::ARTICLE_NAME && $unmatchedArticles !== []) {
             $docResolution = FieldValueResolver::mergeDocumentArticleNames($docResolution, $unmatchedArticles, $valueType);
         }
@@ -617,6 +625,13 @@ class DocumentPolicyEngine
         }
 
         if ($docValue === null) {
+            if ($valueType === AuditFieldValueType::MONEY && AuditFindingRules::parseNumber($fdvValue) === 0.0) {
+                return [
+                    'resultado' => AuditFindingResult::SKIPPED->value,
+                    'detalle'   => "El registro de dispensación reporta valor 0 para '{$humanField}' y el documento soporte no registra cobro.",
+                ];
+            }
+
             return [
                 'resultado' => AuditFindingResult::NOT_FOUND->value,
                 'detalle'   => "No se encontró '{$humanField}' en el documento soporte. Según el registro de dispensación debería figurar: '{$fdvValue}'."
@@ -649,21 +664,26 @@ class DocumentPolicyEngine
     /**
      * Compara FDV contra un set documental potencialmente multi-código.
      *
-     * Normaliza ambos lados, tokeniza el documento y verifica que todos los
-     * tokens FDV están presentes en el set documental.
+     * Conserva los códigos compuestos con guion como unidad indivisible (p. ej. CUM `19982562-8`)
+     * para evitar falsas coincidencias por colisión de sufijos y emitir mensajes exactos.
+     * Si el documento incluye CUM con guion, indexa además su expediente base (>=4 caracteres)
+     * para cubrir FDVs que omiten el consecutivo.
      *
      * @return array{resultado:string,tipo_auditoria:string,detalle?:string}
      */
     private function evaluateSubsetField(string $field, string $fdvValue, string $docValue): array
     {
-        $fdvTokens = AuditFindingRules::tokenizeCodeField(TextNormalization::normalizeText($fdvValue));
-        $docTokens = AuditFindingRules::tokenizeCodeField(TextNormalization::normalizeText($docValue));
-        $docSet    = array_flip($docTokens); // O(1) lookup
+        $fdvEntries = AuditFindingRules::indexCodeTokens($fdvValue);
+        $docTokens  = array_merge(
+            AuditFindingRules::tokenizeCodeField($docValue),
+            AuditFindingRules::extractHyphenatedCodeBases($docValue)
+        );
+        $docSet     = array_flip($docTokens); // O(1) lookup
 
         $missing = [];
-        foreach ($fdvTokens as $token) {
+        foreach ($fdvEntries as $token => $display) {
             if (!isset($docSet[$token])) {
-                $missing[] = $token;
+                $missing[] = $display;
             }
         }
 
@@ -767,10 +787,12 @@ class DocumentPolicyEngine
     /**
      * Emparejamiento suryectivo (N:1) de artículos FDV vs documento.
      *
-     * Cascada de 3 niveles por par (f_i, d_j):
-     *   1. Normalización léxica directa o contención de substring.
-     *   2. Similitud léxica ≥ umbral semántico.
-     *   3. SemanticMatchResolver (recolección/resolución v2 vía SemanticEvaluationWorker + SemanticBatchContract).
+     * Cascada de 2 niveles por par (f_i, d_j):
+     *   1. Match léxico estricto (igualdad tras `normalizeArticleName()`, mismo set de tokens o subcadena no residual).
+     *   2. SemanticMatchResolver (recolección/resolución v2 vía SemanticEvaluationWorker + SemanticBatchContract).
+     *
+     * No se aplican atajos difusos (`Jaccard >= 0.5` ni `similarity() >= umbral`) para evitar colisiones
+     * clínicas (ej. insulinas o concentraciones distintas); la caché semántica Redis absorbe la recurrencia.
      *
      * Cobertura suryectiva: cada artículo entregado en FDV debe estar respaldado
      * por alguna línea del documento de prescripción/soporte (N filas de bodega
@@ -789,59 +811,23 @@ class DocumentPolicyEngine
         string $tipoCampo,
         array $unmatchedArticles = []
     ): array {
-        $threshold = AuditComparisonType::getSemanticThreshold($tipoCampo);
         $unmatchedSet = array_flip($unmatchedArticles);
-
-        // Normalizar ambos sets con limpieza de sufijos farmac�uticos
-        $fdvNorm = array_map(fn(string $a): string => TextNormalization::normalizeArticleName($a), $fdvArticles);
-        $docNorm = array_map(fn(string $a): string => TextNormalization::normalizeArticleName($a), $docArticles);
+        $fdvNorm = array_map(TextNormalization::normalizeArticleName(...), $fdvArticles);
+        $docNorm = array_map(TextNormalization::normalizeArticleName(...), $docArticles);
 
         /** @var array<int,int> Mapa fdvIdx => docIdx emparejado */
         $matchedFdv = [];
         /** @var array<int,string|null> Mapa fdvIdx => razonamiento clínico LLM */
         $lastReasoningByFdv = [];
 
-        // Fase 1: Match léxico directo (normalización exacta o contención de substring)
+        // Fase 1: Match léxico estricto (igualdad, mismo set de tokens o contención de subcadena no residual)
         foreach ($fdvNorm as $fi => $fNorm) {
             if (isset($matchedFdv[$fi])) {
                 continue;
             }
             foreach ($docNorm as $di => $dNorm) {
                 $isUnmatchedDoc = isset($unmatchedSet[$docArticles[$di]]);
-                if ($fNorm === $dNorm || (!$isUnmatchedDoc && TextNormalization::containsNormalizedSubstring($fNorm, $dNorm))) {
-                    $matchedFdv[$fi] = $di;
-                    break;
-                }
-            }
-        }
-
-        // Fase 1.5: Token-Sorted Jaccard para inversiones de principios activos compuestos
-        // Resuelve pares como TAMSULOSINA+DUTASTERIDA vs DUTASTERIDA+TAMSULOSINA sin LLM.
-        foreach ($fdvArticles as $fi => $fdvOriginal) {
-            if (isset($matchedFdv[$fi])) {
-                continue;
-            }
-            foreach ($docArticles as $di => $docOriginal) {
-                if (isset($unmatchedSet[$docOriginal])) {
-                    continue;
-                }
-                if (TextNormalization::tokenSortedJaccard($fdvOriginal, $docOriginal) >= 0.5) {
-                    $matchedFdv[$fi] = $di;
-                    break;
-                }
-            }
-        }
-
-        // Fase 2: Similitud léxica para los no emparejados (con poda de docs ya asignados)
-        foreach ($fdvNorm as $fi => $fNorm) {
-            if (isset($matchedFdv[$fi])) {
-                continue;
-            }
-            foreach ($docNorm as $di => $dNorm) {
-                if (isset($unmatchedSet[$docArticles[$di]])) {
-                    continue;
-                }
-                if (TextNormalization::similarity($fNorm, $dNorm) >= $threshold) {
+                if ($this->matchesNormalizedArticleLexically($fNorm, $dNorm, $isUnmatchedDoc, true)) {
                     $matchedFdv[$fi] = $di;
                     break;
                 }
@@ -851,8 +837,8 @@ class DocumentPolicyEngine
         // Fase 3: Resolución semántica para los no emparejados (planificación v2 / veredictos resueltos)
         // El orden de candidatos de cada fila depende solo del estado previo a la Fase 3 (INV-1).
         if ($this->semanticJudge !== null) {
-            $docContextStr = $this->buildDocumentContextSummary($context, $field);
             $lastReasoningByFdv = [];
+            $bestReasonScoreByFdv = [];
             $assignedBeforeSemantic = $matchedFdv;
 
             foreach ($fdvArticles as $fi => $fdvOriginal) {
@@ -861,14 +847,14 @@ class DocumentPolicyEngine
                 }
                 $candidates = $this->rankUnmatchedCandidates($fdvOriginal, $docArticles, $unmatchedSet, $assignedBeforeSemantic);
 
-                foreach ($candidates as $di => $jaccardScore) {
+                foreach ($candidates as $di => $candidateScore) {
                     $judgeResult = $this->semanticJudge->evaluate($fdvOriginal, $docArticles[$di], array_merge($context, [
                         'semantic_row_index' => $fi,
                         'field' => $field,
                         'tipoCampo' => $tipoCampo,
                         'tipoDato' => AuditFieldValueType::ARTICLE_NAME->value,
                         'call_purpose' => SemanticMatchPurpose::PRODUCT->value,
-                        'document_context' => $docContextStr,
+                        'document_context' => '',
                     ]));
                     if (is_array($judgeResult['gemini_metrics'] ?? null)) {
                         $this->semanticMetrics[] = $judgeResult['gemini_metrics'];
@@ -880,7 +866,11 @@ class DocumentPolicyEngine
                         $matchedFdv[$fi] = $di;
                         break;
                     }
-                    $lastReasoningByFdv[$fi] ??= $judgeResult['reasoning'] ?? null;
+                    $reasoning = trim((string) ($judgeResult['reasoning'] ?? ''));
+                    if ($reasoning !== '' && (!isset($bestReasonScoreByFdv[$fi]) || $candidateScore > $bestReasonScoreByFdv[$fi])) {
+                        $bestReasonScoreByFdv[$fi] = $candidateScore;
+                        $lastReasoningByFdv[$fi] = $reasoning;
+                    }
                 }
             }
         }
@@ -943,13 +933,13 @@ class DocumentPolicyEngine
     }
 
     /**
-     * Prioriza y ordena candidatos documentales para resolución semántica según política de 3 niveles:
-     * - Nivel 1: Ítems primarios extraídos no asignados (máxima prioridad para evitar llamadas LLM redundantes).
-     * - Nivel 2: Ítems primarios extraídos asignados antes de iniciar la Fase 3 (Fases 1, 1.5 y 2; preserva cobertura suryectiva N:1 para entregas divididas).
-     * - Nivel 3: Artículos residuales no coincidentes ($unmatchedSet / restricción D-11 como estricto fallback).
+     * Prioriza y ordena candidatos documentales para resolución semántica:
+     * - Tier 1: Ítems primarios extraídos no asignados (prioridad máxima para minimizar reasignaciones redundantes).
+     * - Tier 2: Ítems primarios ya asignados antes de Fase 3 y artículos residuales ($unmatchedSet)
+     *   ordenados conjuntamente por puntaje léxico descendente (con desempate a favor de primarios).
      *
-     * Dentro de cada nivel, ordena descendentemente por score compuesto:
-     * Token-Sorted Jaccard (peso primario) + Similitud de caracteres / 10000 (desempate léxico fino).
+     * El puntaje delega en TextNormalization::articleRankingScore() para conservar
+     * envases/gramajes (ej. "POTE*60 GR" vs "FRASCO 60 GR") sin ruido de conteos C*n.
      *
      * @param  string               $fdvOriginal  Artículo FDV a emparejar.
      * @param  array<int,string>    $docArticles  Todos los artículos del documento.
@@ -964,49 +954,55 @@ class DocumentPolicyEngine
         array $matchedFdv = []
     ): array {
         $assignedDocs = array_flip($matchedFdv);
-
-        $unassignedPrimary = [];
-        $assignedPrimary   = [];
-        $unmatchedArticles = [];
+        $entries      = [];
 
         foreach ($docArticles as $di => $docOriginal) {
             $isUnmatched = isset($unmatchedSet[$docOriginal]);
             $isAssigned  = isset($assignedDocs[$di]);
+            $tier        = (!$isUnmatched && !$isAssigned) ? 1 : 2;
 
-            $jaccard = TextNormalization::tokenSortedJaccard($fdvOriginal, $docOriginal);
-            similar_text(
-                TextNormalization::normalizeArticleName($fdvOriginal),
-                TextNormalization::normalizeArticleName($docOriginal),
-                $sim
-            );
-            $score = $jaccard + ($sim / 10000.0);
-
-            if ($isUnmatched) {
-                $unmatchedArticles[$di] = $score;
-            } elseif ($isAssigned) {
-                $assignedPrimary[$di] = $score;
-            } else {
-                $unassignedPrimary[$di] = $score;
-            }
+            $entries[] = [
+                'di'          => $di,
+                'tier'        => $tier,
+                'score'       => TextNormalization::articleRankingScore($fdvOriginal, $docOriginal),
+                'isUnmatched' => $isUnmatched ? 1 : 0,
+            ];
         }
 
-        arsort($unassignedPrimary);
-        arsort($assignedPrimary);
-        arsort($unmatchedArticles);
+        usort($entries, static function (array $a, array $b): int {
+            return ($a['tier'] <=> $b['tier'])
+                ?: ($b['score'] <=> $a['score'])
+                ?: ($a['isUnmatched'] <=> $b['isUnmatched'])
+                ?: ($a['di'] <=> $b['di']);
+        });
 
         $result = [];
-        foreach ($unassignedPrimary as $di => $score) {
-            $result[$di] = $score;
-        }
-        foreach ($assignedPrimary as $di => $score) {
-            $result[$di] = $score;
-        }
-        foreach ($unmatchedArticles as $di => $score) {
-            $result[$di] = $score;
+        foreach ($entries as $entry) {
+            $result[$entry['di']] = $entry['score'];
         }
 
         return $result;
     }
+    /**
+     * Evalúa coincidencia léxica estricta para nombres de artículo normalizados.
+     */
+    private function matchesNormalizedArticleLexically(
+        string $fdvNormalized,
+        string $docNormalized,
+        bool $isUnmatchedDoc,
+        bool $allowSubstring
+    ): bool {
+        if ($fdvNormalized === $docNormalized) {
+            return true;
+        }
+        if ($isUnmatchedDoc) {
+            return false;
+        }
+
+        return TextNormalization::sameTokenSet($fdvNormalized, $docNormalized)
+            || ($allowSubstring && TextNormalization::containsNormalizedSubstring($fdvNormalized, $docNormalized));
+    }
+
     /**
      * @return array{resultado:string,detalle?:string}
      */
@@ -1056,11 +1052,19 @@ class DocumentPolicyEngine
             return $typoMatch;
         }
 
-        $isUnmatchedArticle = ($valueType === AuditFieldValueType::ARTICLE_NAME
-            && in_array($docValue, (array) ($context['unmatched_articles'] ?? []), true));
-
-        // PERSON_NAME no usa substring ni similarity() sin ordenar tokens (evita asimetría por orden y falsos positivos sin cédula).
-        if (!$isUnmatchedArticle && $valueType !== AuditFieldValueType::PERSON_NAME) {
+        // PERSON_NAME y ARTICLE_NAME no usan el atajo asimétrico similarity() (PERSON exige token-sort/cédula;
+        // ARTICLE_NAME escala diferencias léxicas al juez semántico para evitar colisiones moleculares ISS-01).
+        if ($valueType === AuditFieldValueType::ARTICLE_NAME) {
+            $isUnmatchedArticle = in_array($docValue, (array) ($context['unmatched_articles'] ?? []), true);
+            if ($this->matchesNormalizedArticleLexically(
+                TextNormalization::normalizeArticleName($fdvValue),
+                TextNormalization::normalizeArticleName($docValue),
+                $isUnmatchedArticle,
+                AuditComparisonType::isSubstringMatchAllowed($tipoCampo)
+            )) {
+                return ['resultado' => AuditFindingResult::MATCH->value];
+            }
+        } elseif ($valueType !== AuditFieldValueType::PERSON_NAME) {
             if (AuditComparisonType::isSubstringMatchAllowed($tipoCampo) && TextNormalization::containsNormalizedSubstring($normalizedFdv, $normalizedDoc)) {
                 return ['resultado' => AuditFindingResult::MATCH->value];
             }
@@ -1079,7 +1083,9 @@ class DocumentPolicyEngine
                 AuditFieldValueType::ARTICLE_NAME => SemanticMatchPurpose::PRODUCT->value,
                 default                           => SemanticMatchPurpose::PRODUCT->value,
             };
-            $docContextStr = $this->buildDocumentContextSummary($context, $field);
+            $docContextStr = $callPurpose === SemanticMatchPurpose::PERSON->value
+                ? $this->buildDocumentContextSummary($context, $field)
+                : '';
             $judgeResult = $this->semanticJudge->evaluate($fdvValue, $docValue, array_merge($context, [
                 'field' => $field,
                 'tipoCampo' => $tipoCampo,

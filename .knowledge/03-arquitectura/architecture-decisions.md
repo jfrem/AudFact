@@ -58,7 +58,7 @@
 
 ### ADR-006: Evaluación de políticas libre de HTTP y homologación semántica asíncrona por olas
 - **Contexto:** Invocar a Gemini síncronamente desde `RulesEvaluationWorker` bloqueaba workers de CPU barata durante segundos de red, multiplicaba llamadas individuales duplicadas y dificultaba el control de cuotas.
-- **Decisión:** Hacer que `RulesEvaluationWorker` (`policy`) sea 100% determinista en PHP puro: recolecta candidatos pendientes (`SemanticCandidateCollector`), persiste un plan en `SemanticEvaluationStore` (con deduplicación *single-flight* y caché contextual v6) y delega las llamadas remotas en lotes (`SemanticBatchContract`) a `SemanticEvaluationWorker`, reanudando `policy` cuando llega `semantic_resolved`. Erradicar por completo la ruta individual legacy v1 (`clean-rebuild-policy`).
+- **Decisión:** Hacer que `RulesEvaluationWorker` (`policy`) sea 100% determinista en PHP puro: recolecta candidatos pendientes (`SemanticCandidateCollector`), persiste un plan en `SemanticEvaluationStore` (con deduplicación *single-flight* y caché contextual v6 compartida entre pacientes para `PRODUCT` y aislada por `document_context` para `PERSON`) y delega las llamadas remotas en lotes (`SemanticBatchContract`) a `SemanticEvaluationWorker`, reanudando `policy` cuando llega `semantic_resolved`. Erradicar por completo la ruta individual legacy v1 (`clean-rebuild-policy`).
 - **Alternativas descartadas:** Llamadas HTTP inline dentro de `DocumentPolicyEngine` (bloqueo de workers y divergencia de prompts).
 - **Trade-offs:** Escalado independiente entre cómputo PHP y llamadas LLM con fuente única de contrato (`SemanticBatchContract`), introduciendo un salto adicional de eventos Redis cuando hay candidatos nuevos no cacheados.
 

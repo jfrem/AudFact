@@ -137,7 +137,7 @@ La liquidación financiera en `AudDispCosto` consulta `getUsdCopRate()`, diseña
 | `GetClients` | `GET /clients` o `GET /clients/{clientId}` | Operativo |
 | `GetInvoices` | `GET /invoices?facNitSec=...&dateFrom=...` | Mapea `date` → `dateFrom`; acepta `page`/`pageSize` |
 | `GetAttachments` | `GET /dispensation/{DisDetNro}/attachments/{nitSec}` o `.../download/{attachmentId}` | En descarga envía `Accept: application/json` para recibir `{mime, data}` en base64 |
-| `GetDispensation` | `GET /dispensation/{DisDetNro}` | ⚠️ **Desalineación detectada:** `app/Routes/web.php` solo registra `GET /dispensation/{DisId}/{DisDetNro}` y `POST /dispensation`, por lo que esa URL devolvería `404` hasta alinear la tool. |
+| `GetDispensation` | `POST /dispensation` | Operativo (`ISS-03` resuelto): envía `DisDetNro` obligatorio y `DisId` opcional hacia `DispensationController::lookup()`. |
 
 ---
 

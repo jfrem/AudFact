@@ -13,65 +13,18 @@ namespace App\Services\Audit;
 final class IdentityDocNormalizer
 {
     /**
-     * Tabla de aliases para tipos de documento de identidad colombianos.
+     * Equivalencias de códigos entre Discolnet (`DocumentosNit`) y RIPS/documentos soporte.
      *
-     * Cubre los 11 tipos oficiales del sistema RIPS/BDUA.
-     * Keys: versión normalizada (sin acentos, sin espacios, uppercase).
-     * Values: código canónico de 2-4 letras.
+     * Los códigos canónicos (CC, CE, TI, RC, PA, PE, PPT, MS, AS, NUIP, SC) y formatos
+     * con puntuación (`C.C.`) se resuelven directamente vía `TextNormalization::normalizeToken()`.
      */
     private const ALIASES = [
-        // Cédula de Ciudadanía
-        'CC' => 'CC',
-        'CEDULA' => 'CC',
-        'CEDULACIUDADANIA' => 'CC',
-        'CEDULADECIUDADANIA' => 'CC',
-        // Tarjeta de Identidad
-        'TI' => 'TI',
-        'TARJETAIDENTIDAD' => 'TI',
-        'TARJETADEIDENTIDAD' => 'TI',
-        // Cédula de Extranjería
-        'CE' => 'CE',
-        'CEDULAEXTRANJERIA' => 'CE',
-        'CEDULADEEXTRANJERIA' => 'CE',
-        // Registro Civil
-        'RC' => 'RC',
-        'REGISTROCIVIL' => 'RC',
-        'REGISTROCIVILNACIMIENTO' => 'RC',
-        'REGISTROCIVILDENACIMIENTO' => 'RC',
-        // Pasaporte
-        'PA' => 'PA',
-        'PASAPORTE' => 'PA',
-        'PT' => 'PA',
-        // Permiso Especial de Permanencia
-        'PE' => 'PE',
-        'PEP' => 'PE',
-        'PERMISOESPECIALPERMANENCIA' => 'PE',
-        'PERMISOESPECIALDEPERMANENCIA' => 'PE',
-        // Permiso por Protección Temporal
-        'PPT' => 'PPT',
-        'PERMISOPROTECCIONTEMPORAL' => 'PPT',
-        'PERMISODEPROTECCIONTEMPORAL' => 'PPT',
-        'PERMISOPORPROTECCIONTEMPORAL' => 'PPT',
-        // Menor sin identificación
-        'MS' => 'MS',
-        'MENORSINIDENTIFICACION' => 'MS',
-        // Adulto sin identificación
-        'AS' => 'AS',
-        'ADULTOSINIDENTIFICACION' => 'AS',
-        // Número Único de Identificación Personal
-        'NUIP' => 'NUIP',
-        'NUMEROUNICODEIDENTIFICACION' => 'NUIP',
-        'NUMEROUNICODEIDENTIFICACIONPERSONAL' => 'NUIP',
-        // Salvoconducto
-        'SC' => 'SC',
-        'SALVOCONDUCTO' => 'SC',
+        'PT'  => 'PPT', // Discolnet DocMed='PT' (DocCod 0/48) <-> Validador/RIPS 'PPT'
+        'PEP' => 'PE',  // DocumentosNit DocHomMed='PEP' <-> código corto 'PE'
     ];
 
     /**
      * Normaliza un tipo de documento de identidad al código canónico RIPS/BDUA.
-     *
-     * Resuelve tanto abreviaciones ("CC", "TI") como texto completo
-     * ("Cédula de Ciudadanía", "Tarjeta de Identidad").
      */
     public static function normalizeDocType(string $value): string
     {
@@ -125,8 +78,6 @@ final class IdentityDocNormalizer
 
     /**
      * Limpia nombres cuando Gemini concatena tipo/documento con la persona.
-     *
-     * Ej: "CC 94229637 NORENA AGUDELO" -> "NORENA AGUDELO".
      * Si al retirar el prefijo no queda texto alfabético, conserva el original.
      */
     public static function normalizePersonNameFromMixedIdentityLine(string $value): string
@@ -160,7 +111,7 @@ final class IdentityDocNormalizer
      */
     public static function docTypePattern(bool $includeNit): string
     {
-        $types = 'PPT|NUIP|PEP|CC|CE|TI|RC|PA|PE|MS|AS|SC';
+        $types = 'PPT|NUIP|PEP|CC|CE|TI|RC|PA|PE|PT|MS|AS|SC';
         return $includeNit ? $types . '|NIT' : $types;
     }
 

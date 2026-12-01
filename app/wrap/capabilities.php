@@ -23,9 +23,10 @@ echo json_encode([
             ],
             [
                 "name" => "GetDispensation",
-                "description" => "Obtiene dispensación por DisDetNro.",
+                "description" => "Obtiene dispensación por DisDetNro (y DisId opcional).",
                 "parameters" => [
-                    ["name" => "DisDetNro", "type" => "string", "required" => true, "description" => "Identificador operativo de dispensación."]
+                    ["name" => "DisDetNro", "type" => "string", "required" => true, "description" => "Identificador operativo de dispensación."],
+                    ["name" => "DisId", "type" => "string", "required" => false, "description" => "Identificador interno opcional de dispensación."]
                 ]
             ],
             [

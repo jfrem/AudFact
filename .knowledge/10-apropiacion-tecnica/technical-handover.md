@@ -1,6 +1,6 @@
 # 10b — Handover Técnico y Guía Operativa (`AudFact`)
 
-> **Fecha de levantamiento:** 2026-11-30  
+> **Fecha de levantamiento:** 2026-12-01  
 > **Fuentes verificadas:** `composer.json`, `frontend/package.json`, `phpunit.xml`, `scripts/{lint-php.php,audit-import.test.mjs,sync-github-production-env.sh,setup-production-cron.sh}`, `app/Services/Audit/ResponseIADiskStore.php`, `.agent/skills/{audfact-incident-diagnosis,audfact-production-ops,audfact-runtime-docker}/SKILL.md`, `AGENTS.md`
 
 ---
@@ -35,7 +35,7 @@ Proveer una **guía práctica de onboarding, validación local, diagnóstico RCA
 - **Seguridad en producción:** `ResponseIADiskStore` posee un *hard-deny* estricto (`if ($appEnv !== 'development') return false`), garantizando que nunca se escriban payloads clínicos en disco en `production`.
 
 ### 2.3 Cuidados con el árbol local y hooks
-- Antes de desarrollar sobre `staging`, revisar `git status --short`: hay cambios ya validados sin commitear (`SemanticBatchContract.php`, `SemanticEvaluationStore.php`, `RulesEvaluationWorker.php`), ajustes locales (`.agent/hooks.json` deshabilitado) y borradores SDD pendientes que deben separarse limpiamente antes de hacer commit/push.
+- Antes de desarrollar sobre `staging`, revisar `git status --short`: tras `b2f8481` hay cambios ya validados sin commitear en el pipeline semántico y MCP (`SemanticBatchContract.php`, `TextNormalization.php`, `IdentityDocNormalizer.php`, `DocumentPolicyEngine.php`, `ExtractionPromptBuilder.php`, `FieldValueResolver.php`, `SemanticEvaluationStore.php`, `GetDispensation.php`, `capabilities.php`, tests y docs/`.knowledge`), además de `.agent/hooks.json` deshabilitado (`ISS-04`), que deben ordenarse antes de hacer commit/push.
 - Instalar hooks Husky localmente con `composer prepare-hooks` (`bash scripts/install-hooks.sh --install`). Recuerda que `pre-push` rechaza cualquier push si el árbol está sucio o si cambió `.env.example` sin acreditar sincronización en GitHub.
 
 ---

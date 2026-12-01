@@ -128,6 +128,7 @@ final class ExtractionPromptBuilder
             }
             $parts[] = 'En `items`, extrae solo articulos visibles que coincidan de forma exacta u homologa con esos candidatos.';
             $parts[] = 'Devuelve el nombre tal como aparece en el documento.';
+            $parts[] = 'Transcribe cada articulo completo sin truncar al primer valor: si la fila aporta componentes, concentraciones o especificaciones tecnicas (talla, capacidad, calibre, dimensiones) en otra columna como Observaciones o Indicaciones/Recomendaciones, integralos en el nombre sin posologia, frecuencia ni cantidad total.';
         }
 
         if ($this->contractRequiresUnmatchedArticles($contract)) {

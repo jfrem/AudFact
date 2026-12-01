@@ -198,6 +198,8 @@ final class ExtractionPromptBuilderTest extends TestCase
         $this->assertStringContainsString('Candidatos de articulo para busqueda en documento:', $userPrompt);
         $this->assertStringContainsString('- ACETAMINOFEN 500MG', $userPrompt);
         $this->assertStringContainsString('- IBUPROFENO 400MG', $userPrompt);
+        $this->assertStringContainsString('sin truncar al primer valor', $userPrompt);
+        $this->assertStringContainsString('Observaciones o Indicaciones/Recomendaciones', $userPrompt);
     }
 
     public function testBuildUserPromptOmitsIdentityRuleWhenNoIdentityFieldsConfigured(): void

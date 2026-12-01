@@ -6,15 +6,23 @@ use App\wrap\core\ApiClient;
 
 class GetDispensation
 {
+    public function __construct(private readonly ?ApiClient $client = null)
+    {
+    }
+
     public function execute(array $params): array
     {
-        $disDetNro = $params['DisDetNro'] ?? null;
-        if ($disDetNro === null || trim((string)$disDetNro) === '') {
+        $disDetNro = trim((string) ($params['DisDetNro'] ?? ''));
+        if ($disDetNro === '') {
             return ['success' => false, 'status' => 400, 'error' => 'DisDetNro es requerido'];
         }
 
-        $client = new ApiClient();
+        $payload = ['DisDetNro' => $disDetNro];
+        $disId = trim((string) ($params['DisId'] ?? ''));
+        if ($disId !== '') {
+            $payload['DisId'] = $disId;
+        }
 
-        return $client->get('/dispensation/' . urlencode((string)$disDetNro));
+        return ($this->client ?? new ApiClient())->post('/dispensation', $payload);
     }
 }

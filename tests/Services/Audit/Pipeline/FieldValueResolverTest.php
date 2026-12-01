@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Tests\Services\Audit\Pipeline;
 
 use App\Services\Audit\AuditFieldValueType;
+use App\Services\Audit\Pipeline\ExtractedEvidence;
 use App\Services\Audit\Pipeline\FieldValueResolver;
 use App\Services\Audit\Pipeline\ResolvedAuditValue;
 use PHPUnit\Framework\TestCase;
@@ -77,5 +78,38 @@ final class FieldValueResolverTest extends TestCase
             AuditFieldValueType::ARTICLE_NAME
         );
         $this->assertSame($ambiguousBase, $res3);
+    }
+
+    public function testFilterItemsMatchingSourceTruthCodesExcludesUnrelatedAuthorizedProducts(): void
+    {
+        $sourceTruth = [
+            'items' => [
+                ['CodigoProducto' => '20020743-9', 'CantidadEntregada' => '30'],
+            ],
+        ];
+        $docItems = [
+            ['CodigoProducto' => ExtractedEvidence::fromArray(['valor' => '20020743-9', 'presente' => true]), 'CantidadEntregada' => 30],
+            ['CodigoProducto' => ExtractedEvidence::fromArray(['valor' => '20067183-1', 'presente' => true]), 'CantidadEntregada' => 30],
+        ];
+
+        $filtered = FieldValueResolver::filterItemsMatchingSourceTruthCodes($docItems, $sourceTruth, ['CodigoProducto']);
+
+        $this->assertCount(1, $filtered);
+        $this->assertSame(30, $filtered[0]['CantidadEntregada']);
+
+        // Respeta cualquier nombre de campo código definido en el contrato (p. ej. CUM) y no filtra si $codeFields está vacío.
+        $customContractTruth = ['items' => [['CUM' => '19979434-1', 'CantidadEntregada' => '10']]];
+        $customDocItems = [
+            ['CUM' => ExtractedEvidence::fromArray(['valor' => '19979434-1', 'presente' => true]), 'CantidadEntregada' => 10],
+            ['CUM' => ExtractedEvidence::fromArray(['valor' => '20067183-1', 'presente' => true]), 'CantidadEntregada' => 20],
+        ];
+        $this->assertCount(1, FieldValueResolver::filterItemsMatchingSourceTruthCodes($customDocItems, $customContractTruth, ['CUM']));
+        $this->assertCount(2, FieldValueResolver::filterItemsMatchingSourceTruthCodes($customDocItems, $customContractTruth, []));
+
+        // Fallback seguro: si ningún código del documento coincide, conserva todas las filas para reportar la discrepancia.
+        $mismatchDoc = [
+            ['CodigoProducto' => ExtractedEvidence::fromArray(['valor' => '99999999-1', 'presente' => true]), 'CantidadEntregada' => 15],
+        ];
+        $this->assertSame($mismatchDoc, FieldValueResolver::filterItemsMatchingSourceTruthCodes($mismatchDoc, $sourceTruth, ['CodigoProducto']));
     }
 }

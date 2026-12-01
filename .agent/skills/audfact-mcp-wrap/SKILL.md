@@ -30,7 +30,7 @@ Mantener interoperabilidad estable entre asistentes IA y endpoints REST internos
 |---|---|---|
 | `GetClients` | GET | `/clients` o `/clients/{clientId}` |
 | `GetInvoices` | GET | `/invoices` |
-| `GetDispensation` | GET | `/dispensation/{DisDetNro}` |
+| `GetDispensation` | POST | `/dispensation` (`DisDetNro` obligatorio, `DisId` opcional) |
 | `GetAttachments` | GET | `/dispensation/{DisDetNro}/attachments/{nitSec}` o `/dispensation/{DisDetNro}/attachments/download/{attachmentId}` |
 
 ## Flujo MCP
@@ -84,9 +84,13 @@ class GetDispensation
 {
     public function execute(array $params): array
     {
-        $client = new \App\wrap\core\ApiClient();
-        $disDetNro = $params['DisDetNro'] ?? null;
-        return $client->get('/dispensation/' . urlencode((string)$disDetNro));
+        $client = $this->client ?? new \App\wrap\core\ApiClient();
+        $disDetNro = trim((string) ($params['DisDetNro'] ?? ''));
+        $payload = ['DisDetNro' => $disDetNro];
+        if (!empty($params['DisId'])) {
+            $payload['DisId'] = trim((string) $params['DisId']);
+        }
+        return $client->post('/dispensation', $payload);
     }
 }
 ```

@@ -1,6 +1,6 @@
 # Base de Conocimiento Técnica — AudFact (`00-START-HERE`)
 
-> **Fecha de cierre:** 2026-11-30  
+> **Fecha de cierre:** 2026-12-01  
 > **Rama base verificada:** `staging`  
 > **Principio rector:** Todo el contenido de `.knowledge/` fue levantado empíricamente contrastando el código fuente, configuración Docker/CI/CD y datos reales del repositorio frente a la documentación previa (`README.md`, `BUSINESS.md`, `AGENTS.md`, `plans/*`).
 
@@ -44,10 +44,10 @@ Servir como **punto de entrada e índice maestro** de `.knowledge/` para que cua
 | **07. Flujos End-to-End** | [`07-flujos-e2e/end-to-end-flows.md`](./07-flujos-e2e/end-to-end-flows.md) | Flujos VIP y Batch, motor durable v2 (`FairAuditTaskQueue`, `AuditTaskRunner`, `AuditTaskCommitter`, `Outbox`), `PrefetchGate`, olas semánticas, `AuditPersistenceQueue`, DLQ, `audit-execution-maintenance.php` y SSE dual. |
 | **08. Integraciones** | [`08-integraciones/integrations.md`](./08-integraciones/integrations.md) | Gemini API (keys por carril, cuota, guardias), Google Drive JWT `RS256`, SQL Server resiliente, cascada TRM `datos.gov.co`/`dolarapi`, MCP `app/wrap/` y proxy BFF Next.js ↔ Nginx. |
 | **09. DevOps y CI/CD** | [`09-devops/ci-cd-deployment.md`](./09-devops/ci-cd-deployment.md) | Zero-Source (`4` imágenes GHCR), `docker-compose.yml`, durabilidad AOF/`noeviction`, Husky (`pre-commit`/`pre-push`), CI/CD, preflight SQL, cutover, rollback DEC-11 y cron diario. |
-| **10. Apropiación Técnica** | [`10-apropiacion-tecnica/known-issues.md`](./10-apropiacion-tecnica/known-issues.md)<br/>[`10-apropiacion-tecnica/technical-handover.md`](./10-apropiacion-tecnica/technical-handover.md) | Bugs activos (`ISS-01`, `ISS-03..ISS-05`), cierre de `ISS-02` en `staging` (`SemanticBatchContract.php`), colisión molecular, `GetDispensation` MCP, deuda (`TODO #3`, TLS SQL), testing, RCA en 5 capas y reglas de oro. |
+| **10. Apropiación Técnica** | [`10-apropiacion-tecnica/known-issues.md`](./10-apropiacion-tecnica/known-issues.md)<br/>[`10-apropiacion-tecnica/technical-handover.md`](./10-apropiacion-tecnica/technical-handover.md) | Cierre de `ISS-01..ISS-03` en `staging` (guardia molecular, `PRODUCT` compartido entre pacientes, extracción en columnas complementarias, filtro dinámico de códigos en `quantity`, `MONEY=0` ausente, Fase 3/Ola 2, `GetDispensation` MCP) y validación 1:1 (`20/23 completed`); avisos (`ISS-04..ISS-05`), deuda (`TODO #3`, TLS SQL), testing y RCA en 5 capas. |
 
 ### Distinción clave: Código Productivo vs Trabajo Local en `staging`
-- Los cambios locales no mergeados a `main` en `staging` (`.agent/hooks.json` deshabilitado, refactor consolidado y validado en `SemanticBatchContract.php`, `SemanticEvaluationStore.php` y `RulesEvaluationWorker.php`, retiro de ruta semántica v1 y borradores `plans/sdd-optimizacion-semantica-tres-palancas.md` / `plans/sdd-identidad-molecular-cobertura-articulos.md`) están documentados explícitamente en [`06-reglas-de-negocio/business-rules.md`](./06-reglas-de-negocio/business-rules.md) y [`10-apropiacion-tecnica/known-issues.md`](./10-apropiacion-tecnica/known-issues.md) para evitar confundir trabajo local en curso o pendiente de merge con el comportamiento publicado en producción (`main`).
+- Los cambios locales en curso sobre `staging` posteriores a `b2f8481` (`SemanticBatchContract.php`, `TextNormalization.php`, `IdentityDocNormalizer.php`, `DocumentPolicyEngine.php`, `ExtractionPromptBuilder.php`, `FieldValueResolver.php`, `SemanticEvaluationStore.php`, `GetDispensation.php`, `capabilities.php`, `.agent/hooks.json` deshabilitado y los borradores `plans/sdd-optimizacion-semantica-tres-palancas.md` / `plans/sdd-identidad-molecular-cobertura-articulos.md`) están documentados explícitamente en [`06-reglas-de-negocio/business-rules.md`](./06-reglas-de-negocio/business-rules.md) y [`10-apropiacion-tecnica/known-issues.md`](./10-apropiacion-tecnica/known-issues.md) para no confundir el trabajo local validado en `staging` con lo ya publicado en `main`.
 
 ---
 
