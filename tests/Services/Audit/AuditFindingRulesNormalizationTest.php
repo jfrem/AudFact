@@ -29,57 +29,21 @@ final class AuditFindingRulesNormalizationTest extends TestCase
     public static function identityDocTypeProvider(): array
     {
         return [
-            // Cédula de Ciudadanía
-            'CC literal'                   => ['CC', 'CC'],
-            'Cédula ciudadanía (acentos)'  => ['Cédula ciudadanía', 'CC'],
-            'Cédula de Ciudadanía'         => ['Cédula de Ciudadanía', 'CC'],
-            'CEDULA DE CIUDADANIA'         => ['CEDULA DE CIUDADANIA', 'CC'],
-            'cedula'                       => ['cedula', 'CC'],
-            'C.C.'                         => ['C.C.', 'CC'],
-
-            // Tarjeta de Identidad
-            'TI literal'                   => ['TI', 'TI'],
-            'Tarjeta de Identidad'         => ['Tarjeta de Identidad', 'TI'],
-            'TARJETA IDENTIDAD'            => ['TARJETA IDENTIDAD', 'TI'],
-
-            // Cédula de Extranjería
-            'CE literal'                   => ['CE', 'CE'],
-            'Cédula de Extranjería'        => ['Cédula de Extranjería', 'CE'],
-            'CEDULA EXTRANJERIA'           => ['CEDULA EXTRANJERIA', 'CE'],
-
-            // Registro Civil
-            'RC literal'                   => ['RC', 'RC'],
-            'Registro Civil'               => ['Registro Civil', 'RC'],
-            'Registro Civil de Nacimiento' => ['Registro Civil de Nacimiento', 'RC'],
-
-            // Pasaporte
-            'PA literal'                   => ['PA', 'PA'],
-            'Pasaporte'                    => ['Pasaporte', 'PA'],
-            'PT como pasaporte'            => ['PT', 'PA'],
-
-            // Permiso Especial de Permanencia
-            'PE literal'                   => ['PE', 'PE'],
-            'PEP'                          => ['PEP', 'PE'],
-            'Permiso Especial Permanencia' => ['Permiso Especial de Permanencia', 'PE'],
-
-            // Permiso por Protección Temporal
-            'PPT literal'                  => ['PPT', 'PPT'],
-            'Permiso Protección Temporal'  => ['Permiso de Protección Temporal', 'PPT'],
-
-            // Menor sin identificación
-            'MS literal'                   => ['MS', 'MS'],
-            'Menor sin Identificación'     => ['Menor sin Identificación', 'MS'],
-
-            // Adulto sin identificación
-            'AS literal'                   => ['AS', 'AS'],
-            'Adulto sin Identificación'    => ['Adulto sin Identificación', 'AS'],
-
-            // NUIP
-            'NUIP literal'                 => ['NUIP', 'NUIP'],
-
-            // Salvoconducto
-            'SC literal'                   => ['SC', 'SC'],
-            'Salvoconducto'                => ['Salvoconducto', 'SC'],
+            'CC literal'        => ['CC', 'CC'],
+            'C.C. con puntos'   => ['C.C.', 'CC'],
+            'cc minúsculas'     => ['cc', 'CC'],
+            'TI literal'        => ['TI', 'TI'],
+            'CE literal'        => ['CE', 'CE'],
+            'RC literal'        => ['RC', 'RC'],
+            'PA literal'        => ['PA', 'PA'],
+            'PE literal'        => ['PE', 'PE'],
+            'PEP como PE'       => ['PEP', 'PE'],
+            'PT como PPT'       => ['PT', 'PPT'],
+            'PPT literal'       => ['PPT', 'PPT'],
+            'MS literal'        => ['MS', 'MS'],
+            'AS literal'        => ['AS', 'AS'],
+            'NUIP literal'      => ['NUIP', 'NUIP'],
+            'SC literal'        => ['SC', 'SC'],
         ];
     }
 
@@ -286,9 +250,9 @@ final class AuditFindingRulesNormalizationTest extends TestCase
 
     public function testNormalizeForComparisonRoutesIdentityDocTypeCorrectly(): void
     {
-        $this->assertSame('CC', AuditFindingRules::normalizeForComparison(AuditFieldValueType::IDENTITY_DOC_TYPE, 'Cédula de Ciudadanía'));
-        $this->assertSame('TI', AuditFindingRules::normalizeForComparison(AuditFieldValueType::IDENTITY_DOC_TYPE, 'Tarjeta de Identidad'));
-        $this->assertSame('CE', AuditFindingRules::normalizeForComparison(AuditFieldValueType::IDENTITY_DOC_TYPE, 'Cédula de Extranjería'));
+        $this->assertSame('CC', AuditFindingRules::normalizeForComparison(AuditFieldValueType::IDENTITY_DOC_TYPE, 'C.C.'));
+        $this->assertSame('PPT', AuditFindingRules::normalizeForComparison(AuditFieldValueType::IDENTITY_DOC_TYPE, 'PT'));
+        $this->assertSame('PE', AuditFindingRules::normalizeForComparison(AuditFieldValueType::IDENTITY_DOC_TYPE, 'PEP'));
     }
 
     public function testNormalizeForComparisonRoutesIdentityDocNumberCorrectly(): void
@@ -370,5 +334,22 @@ final class AuditFindingRulesNormalizationTest extends TestCase
     {
         $this->assertSame('365230818', AuditFindingRules::normalizeForComparison(AuditFieldValueType::AUTH_NUMBER, '0746-365230818'));
         $this->assertSame('49547343', AuditFindingRules::normalizeForComparison(AuditFieldValueType::AUTH_NUMBER, '49547343'));
+        $this->assertSame('12345678', IdentityDocNormalizer::normalizeDocNumber('PT 12345678'));
+    }
+
+    public function testCodeTokenizationPreservesHyphenatedUnitsAndExtractsDocumentBasePrefixes(): void
+    {
+        $this->assertSame(
+            ['199825628' => '19982562-8', '202288281' => '20228828-1'],
+            AuditFindingRules::indexCodeTokens('19982562-8, 20228828-1')
+        );
+        $this->assertSame(
+            ['199825628', '202288281'],
+            AuditFindingRules::tokenizeCodeField('19982562-8, 20228828-1')
+        );
+        $this->assertSame(
+            ['20175802', '20067183'],
+            AuditFindingRules::extractHyphenatedCodeBases('20175802-4, 20067183-1, MD002900')
+        );
     }
 }

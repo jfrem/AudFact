@@ -72,70 +72,16 @@ final class SemanticBatchContractTest extends TestCase
         self::assertTrue(SemanticFlightStore::validResult(array_diff_key($actual[$pairs[0]['pair_id']], ['source' => true])));
     }
 
-    public function testDowngradedOversizedReasoningStillFitsPersistenceLimit(): void
+    public function testOutputBudgetDefaultsTo8192AndDemandsConciseReasoning(): void
     {
         // Arrange:
-        $pairs = self::pairs();
-        $results = [
-            array_merge(self::fixtureResult($pairs[0]['pair_id'], true), [
-                'presentation_compatible' => false,
-                'reasoning' => str_repeat('a', SemanticBatchContract::MAX_REASONING_LENGTH),
-            ]),
-            self::fixtureResult($pairs[1]['pair_id'], false),
-        ];
-
-        // Act:
-        $actual = (new SemanticBatchContract())->validate(self::response($results), $pairs);
-
-        // Assert:
-        self::assertFalse($actual[$pairs[0]['pair_id']]['is_match']);
-        self::assertStringStartsWith('Inconsistencia en subcriterios de equivalencia: ', $actual[$pairs[0]['pair_id']]['reasoning']);
-        self::assertSame(SemanticBatchContract::MAX_REASONING_LENGTH, mb_strlen($actual[$pairs[0]['pair_id']]['reasoning']));
-    }
-
-    public function testPersonContradictionFieldsDoNotApplyAndMatchIsPreserved(): void
-    {
-        // Arrange:
-        $pairs = [['pair_id' => hash('sha256', 'person'), 'purpose' => SemanticMatchPurpose::PERSON->value]];
-        $results = [['pair_id' => $pairs[0]['pair_id'], 'is_match' => true, 'reasoning' => 'fixture']];
-
-        // Act:
-        $actual = (new SemanticBatchContract())->validate(self::response($results), $pairs);
-
-        // Assert:
-        self::assertSame(['is_match' => true, 'reasoning' => 'fixture', 'source' => 'remote'], $actual[$pairs[0]['pair_id']]);
-    }
-
-    public function testClinicalContradictionResolvesConservativelyToNoMatch(): void
-    {
-        // Arrange:
-        $pairs = self::pairs();
-        $contradictoryResult = array_merge(self::fixtureResult($pairs[0]['pair_id'], true), [
-            'same_dimensions_or_dose' => false,
-            'unresolved_differences' => true,
-            'reasoning' => 'Discrepancia en concentración de sales antiácidas.',
-        ]);
-        $results = [$contradictoryResult, self::fixtureResult($pairs[1]['pair_id'], false)];
-
-        // Act:
-        $actual = (new SemanticBatchContract())->validate(self::response($results), $pairs);
-
-        // Assert:
-        self::assertFalse($actual[$pairs[0]['pair_id']]['is_match'], 'Contradicción en dosis debe resolver conservadoramente como no coincidente');
-        self::assertStringContainsString('Inconsistencia en subcriterios de equivalencia', $actual[$pairs[0]['pair_id']]['reasoning']);
-        self::assertFalse($actual[$pairs[1]['pair_id']]['is_match']);
-    }
-
-    public function testOutputBudgetDefaultsTo8192DecoupledFromIndividualLimitAndDemandsConciseReasoning(): void
-    {
-        // Arrange:
-        $this->isolateEnv([self::BATCH_TOKENS_ENV => null, self::INDIVIDUAL_TOKENS_ENV => '1024']);
+        $this->isolateEnv([self::BATCH_TOKENS_ENV => null]);
 
         // Act:
         $gateway = self::recordBody();
 
         // Assert:
-        self::assertSame(8192, $gateway->overrides['maxOutputTokens'], 'Sin variable de lote rige el default 8192, no el límite individual');
+        self::assertSame(8192, $gateway->overrides['maxOutputTokens'], 'Sin variable de lote rige el default 8192');
         self::assertSame('low', $gateway->overrides['thinkingLevel']);
         self::assertStringContainsString(SemanticBatchContract::CONCISE_REASONING_DIRECTIVE, $gateway->system);
     }
@@ -143,7 +89,7 @@ final class SemanticBatchContractTest extends TestCase
     public function testOutputBudgetHonorsBatchEnvOverride(): void
     {
         // Arrange:
-        $this->isolateEnv([self::BATCH_TOKENS_ENV => '2048', self::INDIVIDUAL_TOKENS_ENV => '1024']);
+        $this->isolateEnv([self::BATCH_TOKENS_ENV => '2048']);
 
         // Act:
         $gateway = self::recordBody();
@@ -152,7 +98,7 @@ final class SemanticBatchContractTest extends TestCase
         self::assertSame(2048, $gateway->overrides['maxOutputTokens']);
     }
 
-    public function testPromptVersionForPreservesProductAndVersionsPerson(): void
+    public function testPromptHashesIsolateEachPurposeAndIncludeConciseDirective(): void
     {
         // Arrange:
         $gateway = new RecordingSemanticBatchGateway();
@@ -166,16 +112,39 @@ final class SemanticBatchContractTest extends TestCase
 
         // Act:
         (new SemanticBatchContract())->body($gateway, $personBatch);
+        $productHash = SemanticBatchContract::promptHash(SemanticMatchPurpose::PRODUCT);
+        $personHash = SemanticBatchContract::promptHash(SemanticMatchPurpose::PERSON);
 
         // Assert:
-        self::assertSame(SemanticBatchContract::VERSION, SemanticBatchContract::promptVersionFor(SemanticMatchPurpose::PRODUCT));
-        self::assertSame('semantic-batch-v1', SemanticBatchContract::promptVersionFor(SemanticMatchPurpose::PRODUCT));
-        self::assertSame(SemanticBatchContract::PERSON_PROMPT_VERSION, SemanticBatchContract::promptVersionFor(SemanticMatchPurpose::PERSON));
-        self::assertSame('semantic-batch-person-v2', SemanticBatchContract::promptVersionFor(SemanticMatchPurpose::PERSON));
+        self::assertMatchesRegularExpression('/^[a-f0-9]{64}$/', $productHash);
+        self::assertMatchesRegularExpression('/^[a-f0-9]{64}$/', $personHash);
+        self::assertNotSame($productHash, $personHash);
+        self::assertSame(hash('sha256', SemanticBatchContract::systemInstruction(SemanticMatchPurpose::PRODUCT)), $productHash);
+        self::assertSame(hash('sha256', SemanticBatchContract::systemInstruction(SemanticMatchPurpose::PERSON)), $personHash);
+        self::assertSame(SemanticBatchContract::systemInstruction(SemanticMatchPurpose::PERSON), $gateway->system);
         self::assertStringContainsString('inversiones de orden', $gateway->system);
         self::assertStringContainsString('errores tipográficos menores', $gateway->system);
         self::assertStringContainsString('document_context', $gateway->system);
         self::assertStringContainsString(SemanticBatchContract::CONCISE_REASONING_DIRECTIVE, $gateway->system);
+    }
+
+    public function testProductPromptAndSchemaEnforceActiveIngredientAndConcentrationOnly(): void
+    {
+        // Arrange + Act:
+        $gateway = self::recordBody();
+        $productSchema = SemanticBatchContract::schema(SemanticMatchPurpose::PRODUCT);
+        $personSchema = SemanticBatchContract::schema(SemanticMatchPurpose::PERSON);
+        $schemaProperties = $productSchema['properties']['results']['items']['properties'];
+
+        // Assert:
+        self::assertStringContainsString('principio activo y concentración', $gateway->system);
+        self::assertStringContainsString('Ignora presentación, forma farmacéutica, posología, vía de administración, marca, empaque', $gateway->system);
+        self::assertStringContainsString('concentración porcentual explícita', $gateway->system);
+        self::assertStringContainsString('dispositivos médicos o insumos sin principio activo', $gateway->system);
+        self::assertStringContainsString('especificación técnica', $gateway->system);
+        self::assertStringContainsString('ignora marca comercial o modelo del equipo cuando aparezca solo en uno de los lados', $gateway->system);
+        self::assertSame($personSchema, $productSchema);
+        self::assertSame(['pair_id', 'is_match', 'reasoning'], array_keys($schemaProperties));
     }
 
     protected function tearDown(): void
@@ -188,7 +157,6 @@ final class SemanticBatchContractTest extends TestCase
     }
 
     private const BATCH_TOKENS_ENV = 'GEMINI_SEMANTIC_BATCH_MAX_OUTPUT_TOKENS';
-    private const INDIVIDUAL_TOKENS_ENV = 'GEMINI_SEMANTIC_MAX_OUTPUT_TOKENS';
 
     /** @var array<string,string|false> */
     private array $savedEnv = [];
@@ -198,8 +166,6 @@ final class SemanticBatchContractTest extends TestCase
      * GeminiConfig::generationOverridesFromEnv() recarga el .env del repositorio;
      * si este define la variable del lote, el valor fijado aquí sería sobrescrito
      * y el test dejaría de ser hermético, así que se omite de forma explícita.
-     * La variable individual solo debe ser distinta de la del lote: si el .env la
-     * impone, la aserción sobre el lote sigue siendo válida.
      *
      * @param array<string,?string> $values
      */
@@ -253,7 +219,7 @@ final class SemanticBatchContractTest extends TestCase
         $unknown = $results;
         $unknown[0]['pair_id'] = hash('sha256', 'unknown');
         yield 'unknown identity' => [self::response($unknown)];
-        foreach (['is_match' => 'true', 'same_clinical_use' => 'not_a_bool',
+        foreach (['is_match' => 'true', 'reasoning' => 123,
             'injected_field' => 'approve'] as $field => $value) {
             $invalid = $results;
             $invalid[0][$field] = $value;
@@ -279,9 +245,7 @@ final class SemanticBatchContractTest extends TestCase
 
     private static function fixtureResult(string $id, bool $match): array
     {
-        return ['pair_id' => $id, 'is_match' => $match, 'reasoning' => 'fixture', 'same_clinical_use' => true,
-            'same_dimensions_or_dose' => true, 'same_material_or_technology' => true, 'presentation_compatible' => true,
-            'unresolved_differences' => false];
+        return ['pair_id' => $id, 'is_match' => $match, 'reasoning' => 'fixture'];
     }
 
     private static function response(array $results): array

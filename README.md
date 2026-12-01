@@ -236,8 +236,8 @@ Características:
 
 - Cache de extracción por `document_hash` (idempotencia).
 - Modelo Gemini base configurable (`GEMINI_MODEL`).
-- Soporte nativo para **Thinking Mode** (razonamiento profundo latente) configurable independientemente por tipo de tarea (`GEMINI_EXTRACTION_THINKING_LEVEL`, `GEMINI_SEMANTIC_THINKING_LEVEL`). La clase `GeminiConfig` centraliza esta orquestación y garantiza compatibilidad entre versiones del modelo.
-- Fallback semántico vía `SemanticMatchJudge` para homologación de artículos y personas con contexto documental.
+- Soporte nativo para **Thinking Mode** (razonamiento profundo latente) configurable independientemente por tipo de tarea (`GEMINI_EXTRACTION_THINKING_LEVEL`, `GEMINI_SEMANTIC_BATCH_THINKING_LEVEL`). La clase `GeminiConfig` centraliza esta orquestación y garantiza compatibilidad entre versiones del modelo.
+- Homologación semántica agrupada asíncrona vía `SemanticEvaluationWorker`, `SemanticMatchJudge::evaluateBatch()` y `SemanticBatchContract` con caché compartida entre pacientes para artículos (`PRODUCT`) y `document_context` aislado para personas (`PERSON`).
 - Dead Letter Queue (DLQ) para eventos irrecuperables con reproceso administrativo.
 - PDO fresco por operación SQL y replay solo para lecturas/escrituras idempotentes, con backoff fijo de 1/5/30 segundos.
 - Los fallos técnicos de SQL, Drive o transferencia BLOB nunca se convierten en decisiones documentales; al agotarse SQL pasan a DLQ y liberan el turno en la misma entrega.

@@ -116,7 +116,8 @@ Componentes de dominio compartidos que no pertenecen al ciclo de vida de un work
 | `GeminiGateway.php` | Cliente HTTP (Guzzle) hacia la API de Gemini; implementa Circuit Breaker, retry/backoff y manejo de cuota |
 | `GeminiConfig.php` | Configuración por entorno; modelo actual/default gemini-3.8-flash, thinkingLevel low/medium/high (MINIMAL devuelve error en ese modelo). El perfil semántico agrupado (`GEMINI_SEMANTIC_BATCH_*`) usa 8192 tokens y `low` por defecto. `temperature`/`topP`/`topK` se envían si están configurados, pero Gemini ≥ 3.6 los ignora: la reproducibilidad depende de `GEMINI_SEED` (ver AGENTS.md › Determinismo de decisiones IA). |
 | `GeminiCallMetrics.php` | Métricas de latencia y uso por llamada a Gemini |
-| `SemanticMatchJudge.php` | Único rol decisivo de la IA: valida semánticamente si dos cadenas de texto identifican a la misma entidad (paciente, artículo) cuando el comparador determinista no puede resolver, integrando contexto documental |
+| `SemanticMatchJudge.php` | Ejecutor de homologación semántica agrupada (`evaluateBatch()`) usado por `SemanticEvaluationWorker` sobre `GeminiGateway` |
+| `SemanticBatchContract.php` | Única fuente de verdad del contrato Structured Output (prompts, schema y validación estricta) para homologación semántica de productos y personas en ejecución v2 |
 | `AuditBatchOrchestrator.php` | Coordina la ejecución de auditorías batch desde el endpoint `POST /audit/async` |
 | `AuditComparisonType.php` | Enum de tipos de comparación: `exact`, `semantic`, `business`, `visual`, `internal`, `presence` |
 | `AuditFieldValueType.php` | Tipos de valor de campo extraído; determina cómo normaliza `FieldValueResolver` |

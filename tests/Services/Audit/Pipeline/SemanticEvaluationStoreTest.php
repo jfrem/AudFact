@@ -49,21 +49,56 @@ final class SemanticEvaluationStoreTest extends TestCase
         $plan = (new SemanticEvaluationStore($this->createStub(RedisClient::class)))->buildPlan($this->snapshot(), $collector->candidates());
         $visited = [];
 
-        // Act:
-        foreach ([false, false, true] as $match) {
-            $wave = SemanticEvaluationStore::waves($plan)[0];
-            $pair = $wave[0];
+        // Act: Ola 1 emite ['first']; al fallar, Ola 2 agrupa ['second', 'last'].
+        $wave1 = SemanticEvaluationStore::waves($plan);
+        self::assertCount(1, $wave1);
+        self::assertCount(1, $wave1[0]);
+        $pair1 = $wave1[0][0];
+        $visited[] = $pair1['actual'];
+        $plan['pairs'][$pair1['pair_id']]['state'] = 'resolved';
+        $plan['pairs'][$pair1['pair_id']]['result'] = ['is_match' => false, 'reasoning' => 'Synthetic fixture'];
+        $plan = SemanticEvaluationStore::advance($plan);
+
+        $wave2 = SemanticEvaluationStore::waves($plan);
+        self::assertCount(1, $wave2);
+        self::assertSame(['second', 'last'], array_column($wave2[0], 'actual'));
+        foreach ($wave2[0] as $idx => $pair) {
             $visited[] = $pair['actual'];
             $plan['pairs'][$pair['pair_id']]['state'] = 'resolved';
-            $plan['pairs'][$pair['pair_id']]['result'] = ['is_match' => $match, 'reasoning' => 'Synthetic fixture'];
-            $plan = SemanticEvaluationStore::advance($plan);
+            $plan['pairs'][$pair['pair_id']]['result'] = ['is_match' => $idx === 1, 'reasoning' => 'Synthetic fixture'];
         }
+        $plan = SemanticEvaluationStore::advance($plan);
 
         // Assert:
         self::assertSame(['first', 'second', 'last'], $visited);
         self::assertSame('ready', $plan['state']);
         self::assertSame('semantic_match', array_values($plan['rows'])[0]['state']);
         self::assertSame([], SemanticEvaluationStore::waves($plan));
+    }
+
+    public function testWaveTwoGroupsRemainingPairsChunksAtMaxPairsAndSkipsCached(): void
+    {
+        // Arrange: 20 candidatos para 1 fila; el último ya viene resuelto desde caché.
+        $collector = new SemanticCandidateCollector();
+        for ($i = 0; $i < 20; $i++) {
+            $collector->evaluate('expected', 'actual-' . $i);
+        }
+        $plan = (new SemanticEvaluationStore($this->createStub(RedisClient::class)))->buildPlan($this->snapshot(), $collector->candidates());
+        $rowPairIds = array_values($plan['rows'])[0]['pair_ids'];
+        $plan['pairs'][$rowPairIds[19]]['state'] = 'resolved';
+        $plan['pairs'][$rowPairIds[19]]['result'] = ['is_match' => false, 'reasoning' => 'Cached'];
+
+        // Act:
+        $wave1 = SemanticEvaluationStore::waves($plan);
+        $first = $wave1[0][0];
+        $plan['pairs'][$first['pair_id']]['state'] = 'resolved';
+        $plan['pairs'][$first['pair_id']]['result'] = ['is_match' => false, 'reasoning' => 'No match'];
+        $plan = SemanticEvaluationStore::advance($plan);
+        $wave2 = SemanticEvaluationStore::waves($plan);
+
+        // Assert: Ola 1 = 1 par; Ola 2 agrupa los 18 no cacheados en chunks [16, 2].
+        self::assertSame([1], array_map('count', $wave1));
+        self::assertSame([16, 2], array_map('count', $wave2));
     }
 
     public function testDuplicatePairServesSeveralRowsAndContextOrModelInvalidatesCache(): void

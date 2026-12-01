@@ -102,10 +102,10 @@ El frontend Next.js en desarrollo suele usar `npm run dev` en el host o un mount
 | `REDIS_MAXMEMORY_POLICY` | `volatile-lru` | Politica de eviccion Redis para llaves con TTL |
 | `REDIS_CONTAINER_MEMORY` | `5G` | Limite de memoria del contenedor Redis |
 | `GEMINI_MODEL` | `gemini-3.8-flash` | Default actual de `GeminiConfig` y `.env.example`; modelo configurable |
-| `GEMINI_SEED` | `42` | Obligatoria para decisiones reproducibles; debe coincidir con la variable de repositorio. Al cambiarla, purgar cachés `semantic:match:*` y `extraction:cache:v1:*` |
+| `GEMINI_SEED` | `42` | Obligatoria para decisiones reproducibles; debe coincidir con la variable de repositorio. Al cambiarla, purgar cachés `audit:semantic:v2:cache:*` y `extraction:cache:v1:*` |
 | `GEMINI_EXTRACTION_MAX_OUTPUT_TOKENS` | `8192` | Límite de salida para extracción documental |
 | `GEMINI_EXTRACTION_THINKING_LEVEL` | `low` | low/medium/high en Gemini 3.8; MINIMAL devuelve error |
-| `GEMINI_SEMANTIC_MAX_OUTPUT_TOKENS` | `4096` | Límite de salida para homologación semántica individual (el deploy escribe `2048` si falta la variable del repo) |
+| `GEMINI_SEMANTIC_BATCH_MAX_OUTPUT_TOKENS` | `8192` | Límite de salida para homologación semántica agrupada v2 (`SemanticBatchContract`) |
 | `PDF_MAX_PAGES` | `10` | Límite máximo de páginas PDF antes de `DOCUMENT_EXCEEDS_PAGE_LIMIT` (rango `1-100`) |
 | `PDF_RASTERIZER_TIMEOUT_SECONDS` | `60` | Timeout de rasterización PDF en segundos (`120` sugerido en producción) |
 | `AUDIT_RESPONSE_IA_ENABLED` | `1` (solo dev) | Habilita snapshots Gemini en `logs/responseIA` solo con `APP_ENV=development` (excluida de deploy productivo) |

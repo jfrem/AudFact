@@ -194,7 +194,7 @@ Componentes deterministas sin I/O propio. Instanciarlos directamente y probar en
 - reglas y normalización: `AuditFindingRules`, `DeliveryValidityEvaluator`, `TextNormalization`, `IdentityDocNormalizer`, `DocumentDuplicationEvaluator`, `FieldValueResolver`, `VisualCheckEvaluator`;
 - políticas deterministas: `DocumentAttachmentMatcher`, `DocumentIntegrityValidator`, `DocumentExtractionContractBuilder` y el núcleo de `DocumentPolicyEngine`.
 
-Si `DocumentPolicyEngine` usa el fallback semántico, doblar `SemanticMatchJudge` porque esa colaboración termina en Gemini/Redis.
+Si `DocumentPolicyEngine` evalúa rutas semánticas, doblar `SemanticMatchResolver` (en producción v2 usa `SemanticCandidateCollector` / `ResolvedSemanticResolver`; `SemanticMatchJudge` solo ejecuta lotes vía `SemanticEvaluationWorker`).
 
 ### Aplicación y orquestación
 

@@ -18,6 +18,7 @@ final class TextNormalization
     private const TEXT_MIN_EXACT_TOKENS = 1;
     private const TEXT_MAX_TOKEN_CARDINALITY_DIFF = 1;
     private const GENDER_SUFFIX_MIN_STEM_LEN = 4;
+    private const BATCH_SIZE_PATTERN = '/\bC\s*\*\s*\d+\b/u';
 
     /**
      * Normaliza texto para comparación: uppercase, sin acentos, solo alfanumérico con espacios.
@@ -64,7 +65,7 @@ final class TextNormalization
         $upper = (string) preg_replace('/\s*\/\/\s*.+$/u', '', $upper);
 
         // 2. Eliminar tamaños de lote/empaque: "C*100", "C*300", "C *900"
-        $upper = (string) preg_replace('/\bC\s*\*\s*\d+\b/u', '', $upper);
+        $upper = (string) preg_replace(self::BATCH_SIZE_PATTERN, '', $upper);
 
         // 3. Eliminar envases con dimensión: "TUBO*40GR", "FCO*10ML", "FRASCO*60ML"
         $upper = (string) preg_replace('/\b(?:TUBO|FCO|FRASCO)\s*\*?\s*\d+\s*(?:GR|ML|G|MG)?\b/u', '', $upper);
@@ -106,10 +107,71 @@ final class TextNormalization
             return 1.0;
         }
 
-        $intersection = array_intersect($leftTokens, $rightTokens);
-        $union        = array_unique(array_merge($leftTokens, $rightTokens));
+        return self::jaccardSimilarity($leftTokens, $rightTokens);
+    }
 
-        return $union === [] ? 0.0 : (count($intersection) / count($union));
+    /**
+     * Puntaje léxico determinista para ordenar candidatos en Fase 3 sin eliminar envases/gramajes.
+     * Limpia conteos de embalaje (`C*30`), compacta `<número><unidad>` y normaliza plurales `-S`.
+     */
+    public static function articleRankingScore(string $left, string $right): float
+    {
+        $leftRank  = self::normalizeForArticleRanking($left);
+        $rightRank = self::normalizeForArticleRanking($right);
+        if ($leftRank === '' || $rightRank === '') {
+            return 0.0;
+        }
+
+        $leftTokens  = self::tokenizeForArticleRanking($leftRank);
+        $rightTokens = self::tokenizeForArticleRanking($rightRank);
+        $intersectionCount = count(array_intersect($leftTokens, $rightTokens));
+        $leftCoverage = $leftTokens !== [] ? ($intersectionCount / count($leftTokens)) : 0.0;
+        $jaccard = self::jaccardSimilarity($leftTokens, $rightTokens);
+        similar_text($leftRank, $rightRank, $sim);
+
+        return (0.6 * $leftCoverage) + (0.4 * $jaccard) + ($sim / 10000.0);
+    }
+
+    /**
+     * @param string[] $leftTokens
+     * @param string[] $rightTokens
+     */
+    private static function jaccardSimilarity(array $leftTokens, array $rightTokens): float
+    {
+        $union = array_unique(array_merge($leftTokens, $rightTokens));
+        if ($union === []) {
+            return 0.0;
+        }
+
+        return count(array_intersect($leftTokens, $rightTokens)) / count($union);
+    }
+
+    private static function normalizeForArticleRanking(string $value): string
+    {
+        $withoutBatch = (string) preg_replace(self::BATCH_SIZE_PATTERN, ' ', mb_strtoupper(trim($value), 'UTF-8'));
+        $normalized = self::normalizeText($withoutBatch);
+        if ($normalized === '') {
+            return '';
+        }
+
+        return (string) preg_replace(
+            '/\b(\d+)\s+(MG|MCG|UG|GR|G|ML|CC|L|UI|MEQ|MM|CM)\b/',
+            '$1$2',
+            $normalized
+        );
+    }
+
+    /** @return string[] */
+    private static function tokenizeForArticleRanking(string $ranked): array
+    {
+        $tokens = array_map(
+            static fn(string $token): string => (strlen($token) >= 5 && str_ends_with($token, 'S') && preg_match('/^[A-Z]+$/', $token) === 1)
+                ? substr($token, 0, -1)
+                : $token,
+            self::tokenize($ranked)
+        );
+
+        return array_values(array_unique($tokens));
     }
 
     /**
@@ -567,11 +629,7 @@ final class TextNormalization
             ? max(0.0, 1 - (levenshtein($left, $right) / $maxLength))
             : 0.0;
 
-        $leftTokens  = self::tokenize($left);
-        $rightTokens = self::tokenize($right);
-        $intersection = array_intersect($leftTokens, $rightTokens);
-        $union        = array_unique(array_merge($leftTokens, $rightTokens));
-        $jaccard      = $union === [] ? 0.0 : (count($intersection) / count($union));
+        $jaccard = self::jaccardSimilarity(self::tokenize($left), self::tokenize($right));
 
         $composite = ($levenshteinScore * 0.6) + ($jaccard * 0.4);
         return max($similarScore, $composite);

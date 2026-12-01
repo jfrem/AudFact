@@ -498,21 +498,50 @@ final class AuditFindingRules
     }
 
     /**
-     * Tokeniza un string de códigos separados por coma, punto y coma o barra.
+     * Tokeniza un string de códigos separados por coma, punto y coma, barra o espacio.
      *
      * @return string[]
      */
     public static function tokenizeCodeField(string $value): array
     {
-        $raw    = preg_split('/[,;\/\s]+/', $value) ?: [];
+        return array_map('strval', array_keys(self::indexCodeTokens($value)));
+    }
+
+    /**
+     * Indexa códigos normalizados preservando cada segmento original para mensajes de diagnóstico.
+     *
+     * @return array<string,string> Mapa tokenNormalizado => segmentoOriginal
+     */
+    public static function indexCodeTokens(string $value): array
+    {
+        $raw    = preg_split('/[,;\/\s]+/', trim($value)) ?: [];
         $tokens = [];
         foreach ($raw as $token) {
             $normalized = trim((string) preg_replace('/[^A-Z0-9]+/', '', strtoupper($token)));
-            if ($normalized !== '') {
-                $tokens[] = $normalized;
+            if ($normalized !== '' && !isset($tokens[$normalized])) {
+                $tokens[$normalized] = $token;
             }
         }
-        return array_values(array_unique($tokens));
+        return $tokens;
+    }
+
+    /**
+     * Extrae los prefijos base (antes del guion) de códigos CUM compuestos en documentos soporte.
+     *
+     * Permite validar FDVs que solo registran el expediente base (ej. `20175802` frente a
+     * `20175802-4` en el documento) sin fragmentar los códigos FDV que sí exigen consecutivo.
+     *
+     * @return string[]
+     */
+    public static function extractHyphenatedCodeBases(string $value): array
+    {
+        $bases = [];
+        foreach (preg_split('/[,;\/\s]+/', trim($value)) ?: [] as $segment) {
+            if (preg_match('/^([A-Z0-9]{4,})-[A-Z0-9]+$/i', $segment, $matches) === 1) {
+                $bases[] = strtoupper($matches[1]);
+            }
+        }
+        return array_values(array_unique($bases));
     }
 
     public static function sumNumericValues(array $values): ?float

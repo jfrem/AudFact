@@ -17,32 +17,6 @@ use PHPUnit\Framework\TestCase;
 
 final class DocumentPolicyEngineTest extends TestCase
 {
-    public function testPermanentBatchResponseCannotFallBackToMoreIndividualRequests(): void
-    {
-        // Arrange:
-        $gateway = $this->createMock(\App\Services\Audit\GeminiGateway::class);
-        $gateway->method('requestBody')->willReturn([]);
-        $gateway->expects(self::once())->method('sendPrebuiltBody')->willReturn([
-            'candidates' => [['finishReason' => 'MAX_TOKENS']],
-        ]);
-        $gateway->expects(self::once())->method('invalidateTaskResponses')->with(false);
-        $gateway->expects(self::never())->method('sendWithStructuredOutput');
-        $redis = $this->createStub(\Core\RedisClient::class);
-        $redis->method('isAvailable')->willReturn(false);
-        $engine = new DocumentPolicyEngine(new \App\Services\Audit\SemanticMatchJudge($gateway, $redis));
-        $state = self::baseState('DISPENSA', [self::field('NombreArticulo', 'S')], [
-            'header' => [], 'items' => [['NombreArticulo' => 'AAAAAA'], ['NombreArticulo' => 'BBBBBB']],
-        ]);
-        $payload = self::payload('DISPENSA', [], [['NombreArticulo' => 'XXXXXX']]);
-
-        // Assert:
-        self::expectException(\App\Services\Audit\GeminiResponseException::class);
-        self::expectExceptionMessage('GEMINI_RESPONSE_OUTPUT_TRUNCATED');
-
-        // Act:
-        $engine->evaluate($state, $payload);
-    }
-
     // ─── Helpers ──────────────────────────────────────────────────────────────
 
     private static function field(
@@ -285,7 +259,7 @@ final class DocumentPolicyEngineTest extends TestCase
         $this->assertFalse($result['document_decision']['approved']);
     }
 
-    public function testEvaluateMatchesPatientDocumentTypeAliasForCedulaCiudadania(): void
+    public function testEvaluateMatchesPatientDocumentTypeFormattedDotsForCedulaCiudadania(): void
     {
         $engine = new DocumentPolicyEngine();
 
@@ -295,7 +269,7 @@ final class DocumentPolicyEngineTest extends TestCase
                 [self::field('TipoDocumentoPaciente')],
                 ['header' => ['TipoDocumentoPaciente' => 'CC'], 'items' => []]
             ),
-            self::payload('FORMULA MEDICA', ['TipoDocumentoPaciente' => 'Cédula ciudadanía'])
+            self::payload('FORMULA MEDICA', ['TipoDocumentoPaciente' => 'C.C.'])
         );
 
         $this->assertCount(1, $result['hallazgos']['items']);
@@ -744,6 +718,61 @@ final class DocumentPolicyEngineTest extends TestCase
         $this->assertTrue($result['document_decision']['approved']);
     }
 
+    public function testCAT3HyphenatedCumCodeDoesNotSplitOrCollideOnSuffix(): void
+    {
+        $engine = new DocumentPolicyEngine();
+
+        $collision = $engine->evaluate(
+            self::baseState(
+                'AUTORIZACION',
+                [self::field('CodigoProducto', 'E', 'alta', 'code')],
+                ['header' => [], 'items' => [['CodigoProducto' => '19982562-8']]]
+            ),
+            self::payload('AUTORIZACION', [
+                'CodigoProducto' => [
+                    'valor' => null,
+                    'valores' => ['19982562-6', '12345678-8'],
+                    'presente' => true,
+                    'estadoExtraccion' => ExtractionState::FOUND_IN_LIST->value,
+                ],
+            ])
+        );
+
+        $collisionItem = $collision['hallazgos']['items'][0];
+        $this->assertSame('VALOR_DISTINTO', $collisionItem['resultado']);
+        $this->assertStringContainsString("'19982562-8'", (string) $collisionItem['detalle']);
+        $this->assertFalse($collision['document_decision']['approved']);
+
+        $compactMatch = $engine->evaluate(
+            self::baseState(
+                'AUTORIZACION',
+                [self::field('CodigoProducto', 'E', 'alta', 'code')],
+                ['header' => [], 'items' => [['CodigoProducto' => '19982562-8']]]
+            ),
+            self::payload('AUTORIZACION', ['CodigoProducto' => '199825628'])
+        );
+
+        $this->assertSame('COINCIDE', $compactMatch['hallazgos']['items'][0]['resultado']);
+
+        $baseMatch = $engine->evaluate(
+            self::baseState(
+                'AUTORIZACION',
+                [self::field('CodigoProducto', 'E', 'alta', 'code')],
+                ['header' => [], 'items' => [['CodigoProducto' => '20175802']]]
+            ),
+            self::payload('AUTORIZACION', [
+                'CodigoProducto' => [
+                    'valor' => null,
+                    'valores' => ['20175802-4', '20067183-1'],
+                    'presente' => true,
+                    'estadoExtraccion' => ExtractionState::FOUND_IN_LIST->value,
+                ],
+            ])
+        );
+
+        $this->assertSame('COINCIDE', $baseMatch['hallazgos']['items'][0]['resultado']);
+    }
+
     public function testScalarFieldUsesSingleValueFromValoresWhenValorIsNull(): void
     {
         $engine = new DocumentPolicyEngine();
@@ -899,9 +928,9 @@ final class DocumentPolicyEngineTest extends TestCase
     // ─── NORM-001: Hardening de normalización ─────────────────────────────────
 
     /**
-     * NORM-001: Alias CE (Cédula de Extranjería) debe resolverse contra FDV "CE".
+     * NORM-001: Equivalencia Discolnet/RIPS PT (DocMed='PT') debe resolverse contra "PPT".
      */
-    public function testNORM001CedulaExtranjeriaAliasResolvesAsMatch(): void
+    public function testNORM001PermisoProteccionTemporalAliasResolvesAsMatch(): void
     {
         $engine = new DocumentPolicyEngine();
 
@@ -909,9 +938,9 @@ final class DocumentPolicyEngineTest extends TestCase
             self::baseState(
                 'FORMULA MEDICA',
                 [self::field('TipoDocumentoPaciente')],
-                ['header' => ['TipoDocumentoPaciente' => 'CE'], 'items' => []]
+                ['header' => ['TipoDocumentoPaciente' => 'PT'], 'items' => []]
             ),
-            self::payload('FORMULA MEDICA', ['TipoDocumentoPaciente' => 'Cédula de Extranjería'])
+            self::payload('FORMULA MEDICA', ['TipoDocumentoPaciente' => 'PPT'])
         );
 
         $this->assertCount(1, $result['hallazgos']['items']);
@@ -919,9 +948,9 @@ final class DocumentPolicyEngineTest extends TestCase
     }
 
     /**
-     * NORM-001: Alias TI (Tarjeta de Identidad) debe resolverse contra FDV "TI".
+     * NORM-001: Equivalencia DocumentosNit DocHomMed='PEP' debe resolverse contra "PE".
      */
-    public function testNORM001TarjetaIdentidadAliasResolvesAsMatch(): void
+    public function testNORM001PermisoEspecialPermanenciaAliasResolvesAsMatch(): void
     {
         $engine = new DocumentPolicyEngine();
 
@@ -929,9 +958,9 @@ final class DocumentPolicyEngineTest extends TestCase
             self::baseState(
                 'DISPENSA',
                 [self::field('TipoDocumentoPaciente')],
-                ['header' => ['TipoDocumentoPaciente' => 'TI'], 'items' => []]
+                ['header' => ['TipoDocumentoPaciente' => 'PEP'], 'items' => []]
             ),
-            self::payload('DISPENSA', ['TipoDocumentoPaciente' => 'Tarjeta de Identidad'])
+            self::payload('DISPENSA', ['TipoDocumentoPaciente' => 'PE'])
         );
 
         $this->assertCount(1, $result['hallazgos']['items']);
@@ -2439,9 +2468,9 @@ final class DocumentPolicyEngineTest extends TestCase
             ['GAMMA 30MG TABLETA -> MOLY 30 MG', 'GAMMA 30MG TABLETA -> MOLX 10 MG', 'GAMMA 30MG TABLETA -> MOLZ 20 MG'],
         ], $planned);
         self::assertCount(9, $plan['pairs']);
-        self::assertCount(6, $results);
-        self::assertSame(3, $waves);
-        self::assertSame(6, $verdicts);
+        self::assertCount(7, $results);
+        self::assertSame(2, $waves);
+        self::assertSame(7, $verdicts);
         self::assertSame('COINCIDE', self::resolveFieldResult($resumed));
     }
 
@@ -2451,10 +2480,10 @@ final class DocumentPolicyEngineTest extends TestCase
      */
     public function testSemanticResolveT3PlanIsInvariantAndCachedPlansResolve(): void
     {
-        // Arrange: valores fijos tomados antes del cambio de producción.
+        // Arrange: valores fijos actualizados tras SemanticBatchContract::promptHash().
         $expectedPlans = [
             'dos_filas_tres_docs' => [
-                '24bd8cf691c914dd1084767120469a909c32727ba5333a38fe71cacf0f0a1268',
+                'be9b4b35a20d26010a8924b2909180962c286e0cdc7dd6b2c6bd9ef92f4d5723',
                 'a39554ce87fc05365b137670521853a722847b3bef6e8d5c0ca367609d622f3d',
                 [
                     ['CABERGOLINA 0.5MG FCO*4 TABLETA -> CABERGOLINA TAB 0,5 MG', 'CABERGOLINA 0.5MG FCO*4 TABLETA -> METFORMINA TAB 850 MG', 'CABERGOLINA 0.5MG FCO*4 TABLETA -> LOSARTAN TAB 50 MG'],
@@ -2462,7 +2491,7 @@ final class DocumentPolicyEngineTest extends TestCase
                 ],
             ],
             'tres_filas_tres_docs' => [
-                'c3c753ef11c3cd8c93878881f997a53df4b97f3a5db74f94fe0ee006bd34a9aa',
+                'f9335efa0c5ec0b57b547d454c6cd95f6f5f3670072fe7245f279767007d7561',
                 'a70be2afb4c1368e2143e1144018350ded6f845b274281a5fc648264d463d36b',
                 [
                     ['ALFA 10MG TABLETA -> MOLX 10 MG', 'ALFA 10MG TABLETA -> MOLY 30 MG', 'ALFA 10MG TABLETA -> MOLZ 20 MG'],
@@ -2573,6 +2602,353 @@ final class DocumentPolicyEngineTest extends TestCase
         ], array_map(static fn(array $counts): int => $counts['masks'], $summary));
         self::assertGreaterThan(0, $riskMasks, 'La matriz debe incluir máscaras con la forma del fallo (0.6).');
         self::assertSame($expected, $summary);
+    }
+
+    public function testLexicalPhasesBlockMolecularAndStrengthCollisionsAndEscalateToJudge(): void
+    {
+        $calls = [];
+        $judge = new class ($calls) implements SemanticMatchResolver {
+            /** @var list<array{expected:string,actual:string}> */
+            public array $calls;
+
+            public function __construct(&$calls)
+            {
+                $this->calls = &$calls;
+            }
+
+            public function evaluate(string $expected, string $actual, array $context = []): array
+            {
+                $this->calls[] = ['expected' => $expected, 'actual' => $actual];
+                return ['is_match' => false, 'reasoning' => 'Principio activo o concentración distinta'];
+            }
+        };
+        $engine = new DocumentPolicyEngine($judge);
+
+        // N > 1 (Fases 1.5 / 2) con insulina glargina vs glulisina + par idéntico en segundo lugar.
+        $setResult = $engine->evaluate(
+            self::baseState(
+                'FORMULA MEDICA',
+                [self::field('NombreArticulo', 'S', 'alta', 'article_name')],
+                ['header' => [], 'items' => [
+                    ['NombreArticulo' => 'INSULINA GLARGINA 100UI/ML 3ML C*5 LAPICERO'],
+                    ['NombreArticulo' => 'METFORMINA 850MG TABLETA'],
+                ]]
+            ),
+            self::payload(
+                'FORMULA MEDICA',
+                [],
+                [
+                    ['NombreArticulo' => 'INSULINA GLULISINA 100UI/ML C*5 LAPICERO'],
+                    ['NombreArticulo' => 'METFORMINA 850MG TABLETA'],
+                ]
+            )
+        );
+        self::assertSame('NO_CONCLUYENTE', self::resolveFieldResult($setResult));
+        self::assertCount(2, $calls);
+        self::assertSame('INSULINA GLARGINA 100UI/ML 3ML C*5 LAPICERO', $calls[0]['expected']);
+        self::assertSame('INSULINA GLULISINA 100UI/ML C*5 LAPICERO', $calls[0]['actual']);
+
+        // N = 1 (escalar): colisiones clínicas de concentración, principio activo o molécula extra
+        // nunca auto-aprueban por similitud difusa y escalan al juez semántico.
+        $collisionCases = [
+            'concentracion distinta 50mg vs 100mg' => [
+                'SERTRALINA 50MG TABLETA RECUBIERTA',
+                'SERTRALINA 100MG TABLETA RECUBIERTA',
+            ],
+            'principio activo parecido clonazepam vs clorazepam' => [
+                'CLONAZEPAM 2MG TABLETA RECUBIERTA',
+                'CLORAZEPAM 2MG TABLETA RECUBIERTA',
+            ],
+            'molecula adicional acetaminofen vs acetaminofen + codeina' => [
+                'ACETAMINOFEN 500MG TABLETA',
+                'ACETAMINOFEN 500MG + CODEINA 30MG TABLETA',
+            ],
+        ];
+
+        foreach ($collisionCases as $caseLabel => [$fdvItem, $docItem]) {
+            $calls = [];
+            $scalarResult = $engine->evaluate(
+                self::baseState(
+                    'FORMULA MEDICA',
+                    [self::field('NombreArticulo', 'S', 'alta', 'article_name')],
+                    ['header' => [], 'items' => [['NombreArticulo' => $fdvItem]]]
+                ),
+                self::payload(
+                    'FORMULA MEDICA',
+                    [],
+                    [['NombreArticulo' => $docItem]]
+                )
+            );
+            self::assertSame('NO_CONCLUYENTE', self::resolveFieldResult($scalarResult), $caseLabel);
+            self::assertCount(1, $calls, $caseLabel);
+        }
+
+        // Igual principio activo y dosis (subcadena estricta o mismo set de tokens reordenado) resuelve en Fase 1 con 0 llamadas LLM.
+        $lexicalPassCases = [
+            'subcadena de presentacion' => [
+                'LOSARTAN 50MG TABLETA',
+                'LOSARTAN 50MG TABLETAS RECUBIERTAS',
+            ],
+            'tokens compuestos invertidos con dosis identica' => [
+                'TAMSULOSINA+DUTASTERIDA 0.5MG C*30 CAPSULA',
+                'DUTASTERIDA+TAMSULOSINA 0.5MG (CAPSULA) - GENERICO // CAPSULA',
+            ],
+        ];
+
+        foreach ($lexicalPassCases as $caseLabel => [$fdvItem, $docItem]) {
+            $calls = [];
+            $lexicalPass = $engine->evaluate(
+                self::baseState(
+                    'FORMULA MEDICA',
+                    [self::field('NombreArticulo', 'S', 'alta', 'article_name')],
+                    ['header' => [], 'items' => [['NombreArticulo' => $fdvItem]]]
+                ),
+                self::payload(
+                    'FORMULA MEDICA',
+                    [],
+                    [['NombreArticulo' => $docItem]]
+                )
+            );
+            self::assertSame('COINCIDE', self::resolveFieldResult($lexicalPass), $caseLabel);
+            self::assertCount(0, $calls, $caseLabel);
+        }
+    }
+
+    public function testPhaseThreePrioritizesSharedDosageUnitAndReportsHighestScoreReason(): void
+    {
+        $snapshot = self::resolveSnapshot(
+            ['SALICILATO DE METILO POTE*60 GR UNIDAD'],
+            [],
+            [
+                'Dolex® Activgel-500 Mg-blister 10 Unds-capsula Blanda',
+                'Crema Forz-7 %-frasco 60 Gr-emulsion',
+                'Imipramina Clohidrato 25 Mg Tabletas Recubiertas-25 Mg-blister-tableta',
+                'etoricoxib tab 120 mg',
+            ]
+        );
+        $plan = $this->resolveBuildPlan($snapshot);
+        $planned = self::resolveRowSequences($plan);
+
+        // Crema Forz debe encabezar el orden al empatar 60GR contra POTE*60 GR.
+        self::assertSame(
+            'SALICILATO DE METILO POTE*60 GR UNIDAD -> Crema Forz-7 %-frasco 60 Gr-emulsion',
+            $planned[0][0]
+        );
+
+        [$resolvedPlan] = self::resolveRunWaves($plan, static fn(array $pair): array => [
+            'is_match' => false,
+            'reasoning' => str_contains($pair['actual'], 'Crema Forz')
+                ? 'Marca comercial sin principio activo explícito'
+                : 'Principio activo distinto',
+        ]);
+        $resumed = (new DocumentPolicyEngine())->evaluateResolved(
+            $snapshot,
+            SemanticEvaluationStore::results($resolvedPlan)
+        );
+        self::assertStringContainsString('Marca comercial sin principio activo explícito', self::resolveFieldDetail($resumed));
+    }
+
+    public function testPhaseThreeSelectsReasonFromHighestLexicalScoreEvenAcrossTiers(): void
+    {
+        // Tier 1 (unassigned primary, score ~0) corre antes que Tier 2/3 (unmatched, score > 0),
+        // pero el motivo reportado debe corresponder al candidato de mayor puntaje léxico.
+        $snapshot = self::resolveSnapshot(
+            ['ALGINATO SODICO 250MG SOBRES'],
+            ['ESOMEPRAZOL 40MG CAPSULA', 'ALGINATO SODICO SUSPENSION ORAL'],
+            ['ALGINATO SODICO SUSPENSION ORAL']
+        );
+        $plan = $this->resolveBuildPlan($snapshot);
+        $planned = self::resolveRowSequences($plan);
+
+        self::assertSame(
+            'ALGINATO SODICO 250MG SOBRES -> ESOMEPRAZOL 40MG CAPSULA',
+            $planned[0][0]
+        );
+        self::assertSame(
+            'ALGINATO SODICO 250MG SOBRES -> ALGINATO SODICO SUSPENSION ORAL',
+            $planned[0][1]
+        );
+
+        [$resolvedPlan] = self::resolveRunWaves($plan, static fn(array $pair): array => [
+            'is_match' => false,
+            'reasoning' => str_contains($pair['actual'], 'ALGINATO')
+                ? 'Falta concentración de alginato'
+                : 'Esomeprazol es otro principio activo',
+        ]);
+        $resumed = (new DocumentPolicyEngine())->evaluateResolved(
+            $snapshot,
+            SemanticEvaluationStore::results($resolvedPlan)
+        );
+        self::assertStringContainsString('Falta concentración de alginato', self::resolveFieldDetail($resumed));
+    }
+
+    public function testPhaseThreeRanksUnifiedTierTwoAndThreeByLexicalScore(): void
+    {
+        // Fila 0 asigna ESOMEPRAZOL en Fase 1 (pasa a assignedPrimary = Tier 2 para Fila 1).
+        // Fila 1 evalúa en Fase 3 y el unmatched ALGINATO (mayor score) debe ir antes que ESOMEPRAZOL.
+        $snapshot = self::resolveSnapshot(
+            ['ESOMEPRAZOL 40MG CAPSULA', 'ALGINATO SODICO 250MG SOBRES'],
+            ['ESOMEPRAZOL 40MG CAPSULA', 'ALGINATO SODICO SUSPENSION ORAL'],
+            ['ALGINATO SODICO SUSPENSION ORAL']
+        );
+        $plan = $this->resolveBuildPlan($snapshot);
+        $planned = self::resolveRowSequences($plan);
+
+        self::assertSame(
+            'ALGINATO SODICO 250MG SOBRES -> ALGINATO SODICO SUSPENSION ORAL',
+            $planned[0][0]
+        );
+    }
+
+    public function testPhaseThreeDoesNotLetResidualBatchOrUnitTokensOverrideTierOneReason(): void
+    {
+        $cases = [
+            'C*30 no desplaza Divalproato por Nimodipina 30mg' => [
+                ['ACIDO VALPROICO ER 500MG C*30 TABLETA DE LIBERACIÓN PROLONGADA'],
+                ['Divalproato Sodico 500miligramos Tabletas de Libeación retardada', 'NiMOdipina Tableta 30 miligramos'],
+                ['NiMOdipina Tableta 30 miligramos'],
+                'Divalproato',
+                'Divalproato es sal distinta',
+            ],
+            '50 cc y plural Jeringas no son desplazados por Jeringa de 10 cm' => [
+                ['JERINGA 50CC 3P 21GX1-1/2 UNIDAD'],
+                ['Jeringas punta catéter de 50 cc', 'Jeringa de 10 cm'],
+                ['Jeringa de 10 cm'],
+                'punta catéter',
+                'Jeringa punta catéter sin aguja 21G',
+            ],
+            'plural AGUJAS no es desplazado por token PEN de insulina' => [
+                ['AGUJA PARA PEN 31G X 5MM UNIDAD'],
+                ['AGUJAS', 'INSULINA GLULISINA PEN 100UI/ML Insulina Glulisina 100UI/ml'],
+                ['INSULINA GLULISINA PEN 100UI/ML Insulina Glulisina 100UI/ml'],
+                'AGUJAS',
+                'Falta calibre 31G x 5mm',
+            ],
+        ];
+
+        foreach ($cases as $label => [$fdv, $doc, $unmatched, $needle, $expectedReason]) {
+            $snapshot = self::resolveSnapshot($fdv, $doc, $unmatched);
+            $plan = $this->resolveBuildPlan($snapshot);
+            [$resolvedPlan] = self::resolveRunWaves($plan, static fn(array $pair): array => [
+                'is_match' => false,
+                'reasoning' => str_contains($pair['actual'], $needle)
+                    ? $expectedReason
+                    : 'Candidato residual distinto',
+            ]);
+            $resumed = (new DocumentPolicyEngine())->evaluateResolved(
+                $snapshot,
+                SemanticEvaluationStore::results($resolvedPlan)
+            );
+            self::assertStringContainsString($expectedReason, self::resolveFieldDetail($resumed), $label);
+        }
+    }
+
+    public function testProductPairsOmitDocumentContextSoCacheIsSharedAcrossPatientsWhilePersonKeepsIt(): void
+    {
+        $fields = [
+            self::field('DocumentoPaciente', 'E', 'alta', 'identity_doc_number'),
+            self::field('Medico', 'S', 'alta', 'person_name'),
+            self::field('NombreArticulo', 'S', 'alta', 'article_name'),
+        ];
+
+        $buildContextPlan = function (string $docNum, string $medico, array $fdvItems, array $docItems) use ($fields): array {
+            $snapshot = [
+                'source_event' => [
+                    'event_id' => 'bbbbbbbb-bbbb-4bbb-abbb-bbbbbbbbbbbb',
+                    'parent_event_id' => null,
+                    'event_type' => AuditEvent::TYPE_DOCUMENT_NORMALIZED,
+                    'audit_id' => 'aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa',
+                    'job_id' => null,
+                    'document_id' => 'doc-' . $docNum,
+                    'timestamp' => '2026-12-01T00:00:00Z',
+                    'version_extractor' => 'fixture',
+                    'version_normalizer' => '1.0.0',
+                    'version_rules' => '1.0.0',
+                    'payload' => [],
+                ],
+                'versions' => ['model' => 'fixture', 'rules' => '1', 'normalizer' => '1', 'extractor' => '1'],
+                'document_state' => self::baseState(
+                    'FORMULA MEDICA',
+                    $fields,
+                    ['header' => ['DocumentoPaciente' => $docNum, 'Medico' => $medico], 'items' => $fdvItems]
+                ),
+                'normalized_payload' => self::payload(
+                    'FORMULA MEDICA',
+                    ['DocumentoPaciente' => $docNum, 'Medico' => 'DR. ' . substr($medico, 0, 1) . '. PACHECO'],
+                    $docItems
+                ),
+                'fac_nro' => 'FAC-' . $docNum,
+            ];
+
+            return $this->resolveBuildPlan($snapshot);
+        };
+
+        // Caso multi-ítem (N >= 2): dos pacientes distintos comparten pair_id y cacheKey del par de tiras.
+        $planA = $buildContextPlan(
+            '23549471',
+            'JHEINNY ROJAS',
+            [['NombreArticulo' => 'AGUJA PARA PEN 31G X 8MM UNIDAD'], ['NombreArticulo' => 'TIRAS DE GLUCOMETRO GLUCOQUICK GD50A DIAMOND C*50 UNIDAD']],
+            [['NombreArticulo' => 'AGUJAS PARA ESFERO DE INSULINA'], ['NombreArticulo' => 'TIRAS PARA GLUCOMETRIA']]
+        );
+        $planB = $buildContextPlan(
+            '36154186',
+            'ALVARO GOMEZ',
+            [['NombreArticulo' => 'EZETIMIBA 10MG'], ['NombreArticulo' => 'TIRAS DE GLUCOMETRO GLUCOQUICK GD50A DIAMOND C*50 UNIDAD']],
+            [['NombreArticulo' => 'EZETIMIBA 10MG'], ['NombreArticulo' => 'TIRAS PARA GLUCOMETRIA']]
+        );
+
+        $stripPairA = array_values(array_filter(
+            $planA['pairs'],
+            static fn(array $p): bool => str_contains($p['expected'], 'GLUCOQUICK') && $p['actual'] === 'TIRAS PARA GLUCOMETRIA'
+        ))[0];
+        $stripPairB = array_values(array_filter(
+            $planB['pairs'],
+            static fn(array $p): bool => str_contains($p['expected'], 'GLUCOQUICK') && $p['actual'] === 'TIRAS PARA GLUCOMETRIA'
+        ))[0];
+
+        self::assertSame('', $stripPairA['context']['document_context']);
+        self::assertSame('', $stripPairB['context']['document_context']);
+        self::assertSame($stripPairA['pair_id'], $stripPairB['pair_id']);
+        self::assertSame(
+            SemanticEvaluationStore::cacheKey($planA, $stripPairA),
+            SemanticEvaluationStore::cacheKey($planB, $stripPairB)
+        );
+
+        // PERSON sigue preservando document_context con la cédula del paciente; PRODUCT escalar (N = 1) lo omite.
+        $scalarA = $buildContextPlan(
+            '23549471',
+            'MARIA GOMEZ',
+            [['NombreArticulo' => 'TIRAS DE GLUCOMETRO GLUCOQUICK GD50A DIAMOND C*50 UNIDAD']],
+            [['NombreArticulo' => 'TIRAS PARA GLUCOMETRIA']]
+        );
+        $scalarB = $buildContextPlan(
+            '36154186',
+            'CARLOS PEREZ',
+            [['NombreArticulo' => 'TIRAS DE GLUCOMETRO GLUCOQUICK GD50A DIAMOND C*50 UNIDAD']],
+            [['NombreArticulo' => 'TIRAS PARA GLUCOMETRIA']]
+        );
+
+        $productPurpose = \App\Services\Audit\SemanticMatchPurpose::PRODUCT->value;
+        $personPurpose = \App\Services\Audit\SemanticMatchPurpose::PERSON->value;
+
+        $scalarStripA = array_values(array_filter($scalarA['pairs'], static fn(array $p): bool => $p['purpose'] === $productPurpose))[0] ?? null;
+        $scalarStripB = array_values(array_filter($scalarB['pairs'], static fn(array $p): bool => $p['purpose'] === $productPurpose))[0] ?? null;
+        $personA = array_values(array_filter($scalarA['pairs'], static fn(array $p): bool => $p['purpose'] === $personPurpose))[0] ?? null;
+        $personB = array_values(array_filter($scalarB['pairs'], static fn(array $p): bool => $p['purpose'] === $personPurpose))[0] ?? null;
+
+        self::assertIsArray($scalarStripA);
+        self::assertIsArray($scalarStripB);
+        self::assertIsArray($personA);
+        self::assertIsArray($personB);
+        self::assertSame('', $scalarStripA['context']['document_context']);
+        self::assertSame('', $scalarStripB['context']['document_context']);
+        self::assertSame(
+            SemanticEvaluationStore::cacheKey($scalarA, $scalarStripA),
+            SemanticEvaluationStore::cacheKey($scalarB, $scalarStripB)
+        );
+        self::assertStringContainsString('DocumentoPaciente: 23549471', $personA['context']['document_context']);
+        self::assertStringContainsString('DocumentoPaciente: 36154186', $personB['context']['document_context']);
+        self::assertNotSame($personA['pair_id'], $personB['pair_id']);
     }
 
     /**
@@ -2955,6 +3331,75 @@ final class DocumentPolicyEngineTest extends TestCase
                 return $result;
             }
         };
+    }
+
+    public function testQuantityScopesDocumentItemsToMatchingProductCodeAndZeroMoneyAbsentIsSkipped(): void
+    {
+        $engine = new DocumentPolicyEngine();
+
+        // D12261101971: AUTORIZACION multi-ítem con otro producto (20067183-1) solo suma el código de la FDV (20020743-9).
+        // D20261101821: VlrCobrado '.00' cuando el documento omite el campo se omite sin marcar NO_ENCONTRADO.
+        $authResult = $engine->evaluate(
+            self::baseState(
+                'AUTORIZACION',
+                [
+                    self::field('CodigoProducto', 'E', 'alta', 'code'),
+                    self::field('CantidadEntregada', 'B', 'alta', 'quantity'),
+                    self::field('VlrCobrado', 'E', 'alta', 'money'),
+                ],
+                [
+                    'header' => ['VlrCobrado' => '.00'],
+                    'items'  => [['CodigoProducto' => '20020743-9', 'CantidadEntregada' => '30', 'FactorConv' => 30]],
+                    'factor_conv' => true,
+                ]
+            ),
+            self::payload(
+                'AUTORIZACION',
+                ['VlrCobrado' => ['valor' => null, 'presente' => false, 'estadoExtraccion' => 'NOT_FOUND']],
+                [
+                    ['CodigoProducto' => '20020743-9', 'CantidadEntregada' => 30],
+                    ['CodigoProducto' => '20067183-1', 'CantidadEntregada' => 30],
+                ]
+            )
+        );
+
+        $byField = array_column($authResult['hallazgos']['items'], null, 'campo');
+        self::assertSame('COINCIDE', $byField['CantidadEntregada']['resultado']);
+        self::assertSame('30', $byField['CantidadEntregada']['valorDocumento']);
+        self::assertSame('OMITIDO', $byField['VlrCobrado']['resultado']);
+        self::assertTrue($authResult['document_decision']['approved']);
+
+        // Si FDV tiene cobro > 0 y el documento no lo reporta -> NO_ENCONTRADO; si FDV es 0 y doc cobra -> VALOR_DISTINTO.
+        $positiveMissing = $engine->evaluate(
+            self::baseState('AUTORIZACION', [self::field('VlrCobrado', 'E', 'alta', 'money')], ['header' => ['VlrCobrado' => '52800.00'], 'items' => []]),
+            self::payload('AUTORIZACION', ['VlrCobrado' => ['valor' => null, 'presente' => false, 'estadoExtraccion' => 'NOT_FOUND']])
+        );
+        self::assertSame('NO_ENCONTRADO', $positiveMissing['hallazgos']['items'][0]['resultado']);
+        self::assertFalse($positiveMissing['document_decision']['approved']);
+
+        $unexpectedCharge = $engine->evaluate(
+            self::baseState('AUTORIZACION', [self::field('VlrCobrado', 'E', 'alta', 'money')], ['header' => ['VlrCobrado' => '.00'], 'items' => []]),
+            self::payload('AUTORIZACION', ['VlrCobrado' => '5000'])
+        );
+        self::assertSame('VALOR_DISTINTO', $unexpectedCharge['hallazgos']['items'][0]['resultado']);
+        self::assertFalse($unexpectedCharge['document_decision']['approved']);
+
+        // Desacoplado de nombres fijos: si el contrato usa otro campo código (p. ej. CUM con tipoDato=code), también acota la suma.
+        $customCodeAuth = $engine->evaluate(
+            self::baseState(
+                'AUTORIZACION',
+                [self::field('CUM', 'E', 'alta', 'code'), self::field('CantidadEntregada', 'B', 'alta', 'quantity')],
+                ['header' => [], 'items' => [['CUM' => '19979434-1', 'CantidadEntregada' => '10']]]
+            ),
+            self::payload(
+                'AUTORIZACION',
+                [],
+                [['CUM' => '19979434-1', 'CantidadEntregada' => 10], ['CUM' => '20067183-1', 'CantidadEntregada' => 50]]
+            )
+        );
+        $customByField = array_column($customCodeAuth['hallazgos']['items'], null, 'campo');
+        self::assertSame('COINCIDE', $customByField['CantidadEntregada']['resultado']);
+        self::assertSame('10', $customByField['CantidadEntregada']['valorDocumento']);
     }
 }
 

@@ -45,3 +45,4 @@ El webhook requiere autenticación con header `X-API-KEY`, comparado contra `MCP
 - **JSON-RPC 2.0**: El protocolo sigue el estándar con `jsonrpc`, `method`, `params`, `id`
 - **Extensibilidad**: Agregar una nueva tool requiere crear un archivo en `core/tools/` y registrarla en `capabilities.php`
 - **Paginación de facturas**: `GetInvoices` recibe `facNitSec`, `date`, `page` y `pageSize`; internamente traduce `date` a `dateFrom` para `GET /invoices`. El backend completa `dateTo = dateFrom` cuando no se envía rango. `limit` no pertenece al contrato interactivo.
+- **Consulta de dispensación**: `GetDispensation` invoca `POST /dispensation` enviando `DisDetNro` (requerido) y `DisId` (opcional), alineado con `DispensationController::lookup()`.

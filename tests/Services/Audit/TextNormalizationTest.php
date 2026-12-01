@@ -460,4 +460,68 @@ final class TextNormalizationTest extends TestCase
             ],
         ];
     }
+
+    public function testArticleRankingScoreCompactsDosageUnitsWithoutMutatingNormalizeArticleName(): void
+    {
+        self::assertSame(
+            'BETAMETASONA 0 05 CREMA TOPICA',
+            TextNormalization::normalizeArticleName('BETAMETASONA 0.05% CREMA TOPICA TUBO*40GR')
+        );
+        self::assertGreaterThan(
+            TextNormalization::articleRankingScore('SALICILATO DE METILO POTE 60 GR', 'OTRO PRODUCTO 60 ML'),
+            TextNormalization::articleRankingScore('SALICILATO DE METILO POTE 60 GR', 'SALICILATO DE METILO POTE 60GR')
+        );
+    }
+
+    public function testArticleRankingScorePrioritizesSharedPackagingAndDosage(): void
+    {
+        $fdv = 'SALICILATO DE METILO POTE*60 GR UNIDAD';
+        $sharedGrammage = 'Crema Forz-7 %-frasco 60 Gr-emulsion';
+        $unrelated = 'Imipramina Clohidrato 25 Mg Tabletas Recubiertas-25 Mg-blister-tableta';
+
+        self::assertGreaterThan(
+            TextNormalization::articleRankingScore($fdv, $unrelated),
+            TextNormalization::articleRankingScore($fdv, $sharedGrammage)
+        );
+        self::assertGreaterThan(
+            TextNormalization::articleRankingScore($unrelated, $fdv),
+            TextNormalization::articleRankingScore($sharedGrammage, $fdv)
+        );
+        self::assertSame(0.0, TextNormalization::articleRankingScore('', $fdv));
+        self::assertSame(0.0, TextNormalization::articleRankingScore($fdv, '   '));
+    }
+
+    public function testArticleRankingScoreStripsBatchSizesAndNormalizesPlurals(): void
+    {
+        // C*30 no debe empatar contra 30 miligramos; plural Tabletas sí empata contra TABLETA.
+        $valproico = 'ACIDO VALPROICO ER 500MG C*30 TABLETA DE LIBERACIÓN PROLONGADA';
+        self::assertGreaterThan(
+            TextNormalization::articleRankingScore($valproico, 'NiMOdipina Tableta 30 miligramos'),
+            TextNormalization::articleRankingScore($valproico, 'Divalproato Sodico 500miligramos Tabletas de Libeación retardada')
+        );
+
+        // 50 CC y plural Jeringas deben ganar frente a Jeringa de 10 cm.
+        $jeringa = 'JERINGA 50CC 3P 21GX1-1/2 UNIDAD';
+        self::assertGreaterThan(
+            TextNormalization::articleRankingScore($jeringa, 'Jeringa de 10 cm'),
+            TextNormalization::articleRankingScore($jeringa, 'Jeringas punta catéter de 50 cc')
+        );
+
+        // Plural AGUJAS debe superar una coincidencia residual de la palabra PEN en otro medicamento.
+        $aguja = 'AGUJA PARA PEN 31G X 5MM UNIDAD';
+        self::assertGreaterThan(
+            TextNormalization::articleRankingScore($aguja, 'INSULINA GLULISINA PEN 100UI/ML Insulina Glulisina 100UI/ml | Solucion inyectable'),
+            TextNormalization::articleRankingScore($aguja, 'AGUJAS')
+        );
+
+        // V05261103751: un complejo multivitamínico largo que sí comparte "COMPLEJO B" debe superar a un fármaco distinto corto que solo comparte "TABLETA".
+        $complejoB = 'COMPLEJO B C*300 TABLETA';
+        self::assertGreaterThan(
+            TextNormalization::articleRankingScore($complejoB, 'ROSUVASTATINA TABLETAS 20 MG'),
+            TextNormalization::articleRankingScore(
+                $complejoB,
+                'TIAMINA 25 MG + RIBOFLAVINA 5 MG + NICOTINAMIDA 50 MG+ PIRIDOXINA 50 MG (COMPLEJO B) CAPSULAS'
+            )
+        );
+    }
 }

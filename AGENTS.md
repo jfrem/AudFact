@@ -352,9 +352,6 @@ La ejecución durable v2 (`AuditExecutionConfig::VERSION = 2`) es el único prot
 | `GEMINI_EXTRACTION_MAX_OUTPUT_TOKENS` | `8192`                    | ❌        | Límite de salida para extracción documental (default en `DocumentExtractionWorker`)                                                  |
 | `GEMINI_EXTRACTION_THINKING_BUDGET`   | _(vacío)_                 | ❌        | Solo Gemini 2.5; en Gemini 3 usar `GEMINI_EXTRACTION_THINKING_LEVEL`                                                                 |
 | `GEMINI_EXTRACTION_THINKING_LEVEL`    | `low`                     | ❌        | Nivel de razonamiento para extracción documental (`low`/`medium`/`high` en 3.8; `minimal` no soportado)                             |
-| `GEMINI_SEMANTIC_MAX_OUTPUT_TOKENS`         | `4096`                    | ❌        | Límite de salida para homologación semántica individual (default en `SemanticMatchJudge`; el deploy escribe `2048` si la variable del repo no existe) |
-| `GEMINI_SEMANTIC_THINKING_LEVEL`            | `low`                     | ❌        | Nivel de razonamiento para homologación individual (`low`/`medium`/`high` en 3.8; `minimal` no soportado)            |
-| `GEMINI_SEMANTIC_THINKING_BUDGET`           | _(vacío)_                 | ❌        | Solo Gemini 2.5; en Gemini 3 usar `GEMINI_SEMANTIC_THINKING_LEVEL`                                                   |
 | `GEMINI_SEMANTIC_BATCH_MAX_OUTPUT_TOKENS`   | `8192`                    | ❌        | Límite de salida para lote semántico cerrado (hasta 16 pares, margen para thinking tokens y schema completo)         |
 | `GEMINI_SEMANTIC_BATCH_THINKING_LEVEL`      | `low`                     | ❌        | Nivel de razonamiento para lote semántico; `low` es el mínimo admitido por `gemini-3.8-flash`                         |
 | `GEMINI_SEMANTIC_BATCH_THINKING_BUDGET`     | _(vacío)_                 | ❌        | Solo Gemini 2.5; en Gemini 3 usar `GEMINI_SEMANTIC_BATCH_THINKING_LEVEL`                                             |
@@ -372,7 +369,7 @@ Requisito de negocio: **una misma entrada debe producir la misma decisión** (`i
   - con `GEMINI_SEED=20261112`: 5/5 respuestas byte-idénticas (`is_match=false`);
   - con `GEMINI_SEED=42`: 5/5 respuestas byte-idénticas (`is_match=false`).
 - La semilla garantiza **reproducibilidad**, no **corrección**: otra semilla puede fijar otra decisión, y una actualización del modelo puede alterarla. Las diferencias numéricas de dosis/concentración deberían resolverse con reglas deterministas antes del LLM.
-- La semilla **no forma parte** de las claves de caché (`semantic:match:v6:*`, `extraction:cache:v1:*`). Al cambiar `GEMINI_SEED` o `GEMINI_MODEL`, purgar esas claves para no mezclar decisiones de configuraciones distintas.
+- La semilla **no forma parte** de las claves de caché (`audit:semantic:v2:cache:*`, `extraction:cache:v1:*`). Al cambiar `GEMINI_SEED` o `GEMINI_MODEL`, purgar esas claves para no mezclar decisiones de configuraciones distintas.
 
 ### Redis
 

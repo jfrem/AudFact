@@ -87,7 +87,7 @@ final class SemanticEvaluationStore
                 $candidate['context'],
                 $purpose->value,
                 $snapshot['versions'],
-                SemanticBatchContract::promptVersionFor($purpose),
+                SemanticBatchContract::promptHash($purpose),
                 $schemaHash,
             ]));
             $candidate['cache_hash'] = $cacheHash;
@@ -166,9 +166,17 @@ final class SemanticEvaluationStore
             if ($row['state'] !== 'pending') {
                 continue;
             }
-            $pair = $plan['pairs'][$row['pair_ids'][$row['cursor']]];
-            $key = $pair['purpose'] . ':' . hash('sha256', (string) ($pair['context']['document_context'] ?? ''));
-            $groups[$key][$pair['pair_id']] = $pair;
+            $pairIds = $row['cursor'] === 0
+                ? [$row['pair_ids'][0]]
+                : array_slice($row['pair_ids'], $row['cursor']);
+            foreach ($pairIds as $pairId) {
+                $pair = $plan['pairs'][$pairId];
+                if (($pair['state'] ?? '') === 'resolved') {
+                    continue;
+                }
+                $key = $pair['purpose'] . ':' . hash('sha256', (string) ($pair['context']['document_context'] ?? ''));
+                $groups[$key][$pair['pair_id']] = $pair;
+            }
         }
         $waves = [];
         foreach ($groups as $pairs) {

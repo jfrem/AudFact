@@ -108,6 +108,62 @@ final class FieldValueResolver
     }
 
     /**
+     * Acota las filas de ítems del documento a los campos código declarados en el contrato
+     * (`$codeFields`) que coincidan con la FDV, evitando sumar cantidades de otros productos
+     * en documentos multi-ítem sin acoplar nombres fijos de columna ni ocultar discrepancias.
+     *
+     * @param  array<int,array<string,mixed>> $docItems
+     * @param  array<string,mixed>            $sourceTruth
+     * @param  array<int,string>              $codeFields
+     * @return array<int,array<string,mixed>>
+     */
+    public static function filterItemsMatchingSourceTruthCodes(array $docItems, array $sourceTruth, array $codeFields): array
+    {
+        $fdvItems = is_array($sourceTruth['items'] ?? null) ? $sourceTruth['items'] : [];
+        if ($docItems === [] || $fdvItems === [] || $codeFields === []) {
+            return $docItems;
+        }
+
+        $variants = static function (string $raw): array {
+            $codes = AuditFindingRules::tokenizeCodeField($raw);
+            if (preg_match('/^\s*([A-Z0-9]{4,})-[A-Z0-9]+\s*$/i', $raw, $m) === 1) {
+                $codes[] = strtoupper($m[1]);
+            }
+            return $codes;
+        };
+
+        $expectedByField = [];
+        foreach ($codeFields as $field) {
+            foreach ($fdvItems as $row) {
+                $raw = is_array($row) ? self::extractRowValue($row, $field, AuditFieldValueType::CODE) : null;
+                foreach ($raw !== null ? $variants($raw) : [] as $code) {
+                    $expectedByField[$field][$code] = true;
+                }
+            }
+        }
+        if ($expectedByField === []) {
+            return $docItems;
+        }
+
+        $matched = array_values(array_filter($docItems, static function ($docRow) use ($expectedByField, $variants): bool {
+            foreach ($expectedByField as $field => $expected) {
+                $cell = is_array($docRow) ? ($docRow[$field] ?? null) : null;
+                if (!$cell instanceof ExtractedEvidence) {
+                    continue;
+                }
+                foreach (self::extractEvidenceCandidateValues($cell, AuditFieldValueType::CODE) as $docCode) {
+                    if (array_intersect($variants($docCode), array_keys($expected)) !== []) {
+                        return true;
+                    }
+                }
+            }
+            return false;
+        }));
+
+        return $matched !== [] ? $matched : $docItems;
+    }
+
+    /**
      * Boundary de conversión DTO→escalar para el documento.
      *
      * @param  array<string,mixed> $fields
