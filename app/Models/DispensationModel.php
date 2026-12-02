@@ -257,7 +257,7 @@ class DispensationModel extends Model
                 '828002423' NITDiscolmets,
                 'Obligatorio' FirmaActaEntrega,
                 mip.DatMipDirNoEnt AS MipresNoEntrega
-            FROM vw_discolnet_dispensas v
+            FROM vw_discolnet_dispensas v WITH (NOLOCK)
             LEFT JOIN ContratosDispensacionReferenci cr WITH (NOLOCK) ON cr.ContDisCod = v.KarContDisCod AND cr.ConDisRefCod = v.KarConDisRefCod
             LEFT JOIN DatosMipresDetalle mip WITH (NOLOCK) ON mip.DatMipId = v.IdPrincipal
             WHERE {$whereClause}

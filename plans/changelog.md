@@ -1,5 +1,13 @@
 # Changelog AudFact
 
+## [2026-12-02] — fix(sqlsrv): añadir `WITH (NOLOCK)` a `vw_discolnet_dispensas` en `DispensationModel`
+
+- **Problema resuelto**: Con `db2` apuntando al nodo primario (`169.46.6.53`, `RCSI = OFF`, aislamiento `ReadCommitted`), `DispensationModel::getDispensationRows()` aplicaba `WITH (NOLOCK)` en los `LEFT JOIN` auxiliares (`ContratosDispensacionReferenci`, `DatosMipresDetalle`) pero lo omitía en la vista principal `vw_discolnet_dispensas v`, pudiendo adquirir bloqueos compartidos (`S`/`IS`) contra tablas transaccionales del ERP bajo concurrencia.
+- **Cambios**:
+  - `app/Models/DispensationModel.php`: añadido `WITH (NOLOCK)` a `FROM vw_discolnet_dispensas v WITH (NOLOCK)` en `getDispensationRows()`.
+  - `tests/Models/DispensationModelTest.php`: añadida aserción explícita verificando `FROM vw_discolnet_dispensas v WITH (NOLOCK)` en `testCombinedFiltersGenerateCorrectSQL()`.
+- **Documentación sincronizada**: `.knowledge/04-base-de-datos/database-model.md` y `plans/changelog.md`.
+
 ## [2026-12-02] — perf(sqlsrv): ejecución directa `PDO::SQLSRV_ATTR_DIRECT_QUERY` y bind `PDO::PARAM_STR` de `:facNitSec` en `InvoicesModel`
 
 - **Problema resuelto**: En `InvoicesModel` (`searchInvoices`, `countInvoices` y `getInvoicesForAuditBatch`), preparar el script procedimental multi-sentencia con tablas temporales (`#DISP`, `#CRUZE`, `#ADJ`, `#Sopo`) sin `PDO::SQLSRV_ATTR_DIRECT_QUERY => true` lo envolvía en `sp_prepexec` (añadiendo ~13.3 s de sobrecarga en barridos anuales de 10,000 filas sobre el nodo primario: `44.2 s` vs `30.9 s`). Además, enlazar `:facNitSec` con `PDO::PARAM_INT` contra `Dispensacion.DisNitSec NVARCHAR(20)` forzaba `CONVERT_IMPLICIT(int, d.DisNitSec)` por precedencia de tipos en SQL Server.
