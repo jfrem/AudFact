@@ -59,6 +59,7 @@ final class DispensationModelTest extends TestCase
         $this->assertStringContainsString("WHEN NitSec = '2426' THEN Codigo_aut", $pdo->preparedSql);
         $this->assertStringContainsString("ELSE LEFT(Codigo_aut, CHARINDEX('-', Codigo_aut + '-') - 1)", $pdo->preparedSql);
         $this->assertStringContainsString("END AS CodigoProducto", $pdo->preparedSql);
+        $this->assertStringContainsString('FROM vw_discolnet_dispensas v WITH (NOLOCK)', $pdo->preparedSql);
     }
 
     private function makeModelWithReadDb(DispensationFakePdo $pdo): DispensationModel
