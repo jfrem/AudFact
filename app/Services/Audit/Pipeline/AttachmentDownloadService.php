@@ -8,6 +8,7 @@ use App\Models\AttachmentsModel;
 use App\Services\GoogleDriveAuthService;
 use Core\Logger;
 use Core\RedisClient;
+use GuzzleHttp\Exception\RequestException;
 use Throwable;
 
 /**
@@ -20,21 +21,25 @@ use Throwable;
  */
 class AttachmentDownloadService
 {
-    private const HTTP_UNAUTHORIZED = 401;
-    private const HTTP_NOT_FOUND     = 404;
+    private const MIME_BY_EXTENSION = [
+        'pdf' => 'application/pdf',
+        'jpg' => 'image/jpeg',
+        'jpeg' => 'image/jpeg',
+        'png' => 'image/png',
+        'webp' => 'image/webp',
+        'tif' => 'image/tiff',
+        'tiff' => 'image/tiff',
+        'zip' => 'application/zip',
+    ];
 
     private AttachmentsModel $model;
-    private ?GoogleDriveAuthService $driveAuth;
-    private ?RedisClient $redis;
 
     public function __construct(
         ?AttachmentsModel $model = null,
-        ?GoogleDriveAuthService $driveAuth = null,
-        ?RedisClient $redis = null
+        private ?GoogleDriveAuthService $driveAuth = null,
+        private readonly ?RedisClient $redis = null
     ) {
         $this->model = $model ?? new AttachmentsModel();
-        $this->driveAuth = $driveAuth;
-        $this->redis = $redis;
     }
 
     /**
@@ -47,7 +52,8 @@ class AttachmentDownloadService
     public function download(string $attachmentId, string $disDetNro, ?array $metadata = null): array
     {
         $start = microtime(true);
-        $attachment = $this->resolveAttachmentRow($attachmentId, $disDetNro, $metadata);
+        $usedHint = is_array($metadata) && !empty($metadata['TipoAlmacenamiento']);
+        $attachment = $usedHint ? $metadata : $this->findAttachmentRow($attachmentId, $disDetNro);
 
         if (!$attachment) {
             throw new AttachmentDownloadException(
@@ -56,45 +62,99 @@ class AttachmentDownloadService
             );
         }
 
-        $rawStorage = $attachment['TipoAlmacenamiento'] ?? '';
-        $storageType = AttachmentStorageType::fromTransport($rawStorage);
+        try {
+            return $this->fetchFromStorage($attachmentId, $disDetNro, $attachment, $start);
+        } catch (AttachmentDownloadException $error) {
+            if (
+                !$usedHint
+                || !in_array($error->reasonCode(), [
+                    AttachmentDownloadException::SOURCE_EMPTY,
+                    AttachmentDownloadException::SOURCE_NOT_FOUND,
+                ], true)
+            ) {
+                throw $error;
+            }
 
-        if ($storageType === AttachmentStorageType::Url) {
-            return $this->downloadFromDrive($attachment, $start);
+            return $this->retryWithFreshRow($attachmentId, $disDetNro, $attachment, $error, $start);
         }
-
-        if ($storageType === AttachmentStorageType::Blob) {
-            return $this->downloadFromBlob($attachmentId, $disDetNro, $attachment, $start);
-        }
-
-        $rawNormalized = strtoupper(trim((string) $rawStorage));
-        throw new AttachmentDownloadException(
-            AttachmentDownloadException::SOURCE_EMPTY,
-            "Adjunto '{$attachmentId}' sin contenido (TipoAlmacenamiento='{$rawNormalized}')"
-        );
     }
 
     /**
-     * @param array<string,mixed>|null $metadata
-     * @return array<string,mixed>|null
+     * @param array<string,mixed> $attachment
+     * @return array{mime:string,data:string,duration_ms:int}
      */
-    private function resolveAttachmentRow(string $attachmentId, string $disDetNro, ?array $metadata): ?array
-    {
-        if (is_array($metadata) && !empty($metadata['TipoAlmacenamiento'])) {
-            return $metadata;
+    private function fetchFromStorage(
+        string $attachmentId,
+        string $disDetNro,
+        array $attachment,
+        float $start
+    ): array {
+        $rawStorage = $attachment['TipoAlmacenamiento'] ?? '';
+
+        return match (AttachmentStorageType::fromTransport($rawStorage)) {
+            AttachmentStorageType::Url => $this->downloadFromDrive($attachment, $start),
+            AttachmentStorageType::Blob => $this->downloadFromBlob($attachmentId, $disDetNro, $attachment, $start),
+            null => throw new AttachmentDownloadException(
+                AttachmentDownloadException::SOURCE_EMPTY,
+                "Adjunto '{$attachmentId}' sin contenido (TipoAlmacenamiento='" . strtoupper(trim((string) $rawStorage)) . "')"
+            ),
+        };
+    }
+
+    /**
+     * Reintenta una única vez con metadata fresca de SQL cuando el origen cambió entre orquestación y descarga.
+     *
+     * @param array<string,mixed> $staleRow
+     * @return array{mime:string,data:string,duration_ms:int}
+     */
+    private function retryWithFreshRow(
+        string $attachmentId,
+        string $disDetNro,
+        array $staleRow,
+        AttachmentDownloadException $originalError,
+        float $start
+    ): array {
+        $freshRow = $this->findAttachmentRow($attachmentId, $disDetNro);
+        $freshKey = $freshRow !== null ? $this->storageKey($freshRow) : null;
+
+        if ($freshKey === null || $freshKey === $this->storageKey($staleRow)) {
+            throw $originalError;
         }
 
+        Logger::info('AttachmentDownloadService: re-resolviendo adjunto por metadato obsoleto', [
+            'attachment_id' => $attachmentId,
+            'dis_det_nro' => $disDetNro,
+            'previous_storage' => AttachmentStorageType::fromTransport($staleRow['TipoAlmacenamiento'] ?? '')?->value ?? 'UNKNOWN',
+            'resolved_storage' => AttachmentStorageType::fromTransport($freshRow['TipoAlmacenamiento'] ?? '')?->value ?? 'UNKNOWN',
+            'trigger_reason' => $originalError->reasonCode(),
+        ]);
+
+        return $this->fetchFromStorage($attachmentId, $disDetNro, $freshRow, $start);
+    }
+
+    /**
+     * @return array<string,mixed>|null
+     */
+    private function findAttachmentRow(string $attachmentId, string $disDetNro): ?array
+    {
         $attachments = $this->model->getPhysicalAttachmentsByDisDetNro($disDetNro, attachmentId: $attachmentId);
         return $attachments[0] ?? null;
     }
 
-    private function driveAuth(): GoogleDriveAuthService
+    /**
+     * @param array<string,mixed> $row
+     */
+    private function storageKey(array $row): ?string
     {
-        return $this->driveAuth ??= new GoogleDriveAuthService(redis: $this->redis);
+        return match (AttachmentStorageType::fromTransport($row['TipoAlmacenamiento'] ?? '')) {
+            AttachmentStorageType::Blob => 'BLOB',
+            AttachmentStorageType::Url => ($url = trim((string) ($row['AdjDisDocUrl'] ?? ''))) !== '' ? 'URL:' . $url : null,
+            null => null,
+        };
     }
 
     /**
-     * @param  array<string,mixed> $attachment
+     * @param array<string,mixed> $attachment
      * @return array{mime:string,data:string,duration_ms:int}
      */
     private function downloadFromDrive(array $attachment, float $start): array
@@ -107,11 +167,14 @@ class AttachmentDownloadService
             );
         }
 
+        $tmpPath = null;
         try {
-            $tmp = $this->driveAuth()->downloadFileToTemp($fileId, 'adj_');
+            $this->driveAuth ??= new GoogleDriveAuthService(redis: $this->redis);
+            $tmp = $this->driveAuth->downloadFileToTemp($fileId, 'adj_');
+            $tmpPath = $tmp['path'] ?? null;
 
-            $mime = mime_content_type($tmp['path']) ?: 'application/octet-stream';
-            $raw  = file_get_contents($tmp['path']);
+            $mime = mime_content_type($tmpPath) ?: 'application/octet-stream';
+            $raw = file_get_contents($tmpPath);
             if ($raw === false) {
                 throw new AttachmentDownloadException(
                     AttachmentDownloadException::EXTERNAL_TRANSFER_FAILED,
@@ -128,13 +191,11 @@ class AttachmentDownloadService
         } catch (AttachmentDownloadException $error) {
             throw $error;
         } catch (Throwable $error) {
-            // Si el error es 401 Unauthorized de Drive, invalidamos el token en cache
-            if ($this->isUnauthorizedError($error)) {
+            $statusCode = $error instanceof RequestException ? $error->getResponse()?->getStatusCode() : null;
+            if ($statusCode === 401) {
                 $this->driveAuth?->clearCachedToken();
             }
-
-            // Si es 404 Not Found de Drive, es un error permanente de la fuente
-            if ($this->isNotFoundError($error)) {
+            if ($statusCode === 404) {
                 throw new AttachmentDownloadException(
                     AttachmentDownloadException::SOURCE_NOT_FOUND,
                     'El archivo no existe o no se tiene acceso en Google Drive: ' . $error->getMessage(),
@@ -149,12 +210,8 @@ class AttachmentDownloadService
             );
         } finally {
             try {
-                if (
-                    isset($tmp['path'])
-                    && is_string($tmp['path'])
-                    && file_exists($tmp['path'])
-                ) {
-                    unlink($tmp['path']);
+                if (is_string($tmpPath) && is_file($tmpPath)) {
+                    unlink($tmpPath);
                 }
             } catch (Throwable $cleanupError) {
                 Logger::warning('No se pudo limpiar el temporal de Google Drive', [
@@ -163,10 +220,10 @@ class AttachmentDownloadService
             }
         }
 
-        $durationMs = (int) ((microtime(true) - $start) * 1000);
+        $durationMs = $this->elapsedMs($start);
         Logger::info('AttachmentDownloadService: downloaded from Drive', [
-            'file_id'     => $fileId,
-            'mime'        => $mime,
+            'file_id' => $fileId,
+            'mime' => $mime,
             'duration_ms' => $durationMs,
         ]);
 
@@ -174,19 +231,16 @@ class AttachmentDownloadService
     }
 
     /**
-     * @param  array<string,mixed> $attachment  Metadata row (para detectar MIME por nombre)
+     * @param array<string,mixed> $attachment Metadata row (para detectar MIME por nombre)
      * @return array{mime:string,data:string,duration_ms:int}
      */
     private function downloadFromBlob(
         string $attachmentId,
         string $disDetNro,
-        array  $attachment,
-        float  $start
+        array $attachment,
+        float $start
     ): array {
-        $blob = $this->model->getAttachmentBlobBytesByIdForDisDetNro(
-            $attachmentId,
-            $disDetNro
-        );
+        $blob = $this->model->getAttachmentBlobBytesByIdForDisDetNro($attachmentId, $disDetNro);
         if ($blob === null) {
             throw new AttachmentDownloadException(
                 AttachmentDownloadException::SOURCE_NOT_FOUND,
@@ -210,70 +264,45 @@ class AttachmentDownloadService
             );
         }
 
-        $name = (string) ($attachment['AdjDisNom'] ?? '');
-        $mime = $this->mimeFromName($name)
-            ?? $this->detectMimeFromContent($raw)
-            ?? 'application/octet-stream';
+        $mime = $this->resolveMime((string) ($attachment['AdjDisNom'] ?? ''), $raw);
+        $durationMs = $this->elapsedMs($start);
 
-        $durationMs = (int) ((microtime(true) - $start) * 1000);
         Logger::info('AttachmentDownloadService: downloaded from BLOB', [
             'attachment_id' => $attachmentId,
-            'mime'          => $mime,
-            'size_bytes'    => strlen($raw),
-            'duration_ms'   => $durationMs,
+            'mime' => $mime,
+            'size_bytes' => strlen($raw),
+            'duration_ms' => $durationMs,
         ]);
 
         return ['mime' => $mime, 'data' => base64_encode($raw), 'duration_ms' => $durationMs];
     }
 
-    private function mimeFromName(string $name): ?string
+    private function resolveMime(string $fileName, string $bytes): string
     {
-        $ext = strtolower(pathinfo($name, PATHINFO_EXTENSION));
-        $map = [
-            'pdf'  => 'application/pdf',
-            'jpg'  => 'image/jpeg',
-            'jpeg' => 'image/jpeg',
-            'png'  => 'image/png',
-            'webp' => 'image/webp',
-            'tif'  => 'image/tiff',
-            'tiff' => 'image/tiff',
-            'zip'  => 'application/zip',
-        ];
-        return $map[$ext] ?? null;
-    }
-
-    private function detectMimeFromContent(string $data): ?string
-    {
-        if (strlen($data) < 4) {
-            return null;
-        }
-        $h = substr($data, 0, 16);
-        if (str_starts_with($h, '%PDF'))                                        return 'application/pdf';
-        if (str_starts_with($h, "\xFF\xD8\xFF"))                               return 'image/jpeg';
-        if (str_starts_with($h, "\x89PNG"))                                    return 'image/png';
-        if (str_starts_with($h, 'GIF87a') || str_starts_with($h, 'GIF89a'))  return 'image/gif';
-        if (str_starts_with($h, 'RIFF') && substr($data, 8, 4) === 'WEBP')   return 'image/webp';
-        if (str_starts_with($h, "\x49\x49\x2A\x00") || str_starts_with($h, "\x4D\x4D\x00\x2A")) return 'image/tiff';
-        if (str_starts_with($h, 'PK'))                                         return 'application/zip';
-        return null;
-    }
-
-    private function extractHttpStatusCode(Throwable $error): ?int
-    {
-        if ($error instanceof \GuzzleHttp\Exception\RequestException && $error->getResponse() !== null) {
-            return $error->getResponse()->getStatusCode();
+        $ext = strtolower(pathinfo($fileName, PATHINFO_EXTENSION));
+        if (isset(self::MIME_BY_EXTENSION[$ext])) {
+            return self::MIME_BY_EXTENSION[$ext];
         }
 
-        return null;
+        if (strlen($bytes) < 4) {
+            return 'application/octet-stream';
+        }
+
+        $header = substr($bytes, 0, 16);
+        return match (true) {
+            str_starts_with($header, '%PDF') => 'application/pdf',
+            str_starts_with($header, "\xFF\xD8\xFF") => 'image/jpeg',
+            str_starts_with($header, "\x89PNG") => 'image/png',
+            str_starts_with($header, 'GIF87a'), str_starts_with($header, 'GIF89a') => 'image/gif',
+            str_starts_with($header, 'RIFF') && substr($bytes, 8, 4) === 'WEBP' => 'image/webp',
+            str_starts_with($header, "\x49\x49\x2A\x00"), str_starts_with($header, "\x4D\x4D\x00\x2A") => 'image/tiff',
+            str_starts_with($header, 'PK') => 'application/zip',
+            default => 'application/octet-stream',
+        };
     }
 
-    private function isUnauthorizedError(Throwable $error): bool
+    private function elapsedMs(float $start): int
     {
-        return $this->extractHttpStatusCode($error) === self::HTTP_UNAUTHORIZED;
-    }
-
-    private function isNotFoundError(Throwable $error): bool
-    {
-        return $this->extractHttpStatusCode($error) === self::HTTP_NOT_FOUND;
+        return (int) ((microtime(true) - $start) * 1000);
     }
 }
