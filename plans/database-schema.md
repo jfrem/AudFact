@@ -52,6 +52,9 @@ AudFact opera sobre una base de datos **SQL Server** existente del sistema de di
 
 **Usada por**: `InvoicesModel` para seleccionar la llave canónica `Factura.FacSec` del batch y alinear el filtro contra `AudDispEst`.
 
+> [!NOTE]
+> En `DiscolmetsGx2QA`, `Dispensacion.DisNitSec` es `nvarchar(20)`. Por ello, `InvoicesModel` enlaza `:facNitSec` como `string` (`PDO::PARAM_STR`) para evitar `CONVERT_IMPLICIT(int, d.DisNitSec)` y prepara sus scripts procedimentales multi-sentencia con tablas temporales (`#DISP`, `#CRUZE`, `#ADJ`, `#Sopo`) usando `PDO::SQLSRV_ATTR_DIRECT_QUERY => true` para evitar compilación prematura vía `sp_prepexec`.
+
 ---
 
 ### `vw_discolnet_dispensas` (Vista)
