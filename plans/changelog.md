@@ -1,5 +1,12 @@
 # Changelog AudFact
 
+## [2026-12-02] — perf(audit): elevar `AuditExecutionConfig::MAX_JOB_SLOTS` de `32` a `96` para escalar paralelismo por job
+
+- **Problema resuelto**: En lotes anuales masivos (`10,000` auditorías / `> 40,000` documentos), `AuditExecutionConfig::MAX_JOB_SLOTS = 32` acotaba `AUDIT_EXTRACTION_JOB_SLOTS` a `32` extracciones simultáneas por job (~`1.87 docs/s`), subutilizando la cuota de `GEMINI_QUOTA_MAX_INFLIGHT=128` (`20,000 RPM`) y los recursos del servidor (`16` vCPUs, ~`16 %` CPU) mientras mantenía cerrada la compuerta de caché documental por antigüedad (`> 30 min`).
+- **Cambios**:
+  - `app/Services/Audit/Pipeline/AuditExecutionConfig.php`: elevado `MAX_JOB_SLOTS` de `32` a `96` para habilitar hasta `96` turnos simultáneos por job y etapa (`AUDIT_ORCHESTRATION_JOB_SLOTS`, `AUDIT_EXTRACTION_JOB_SLOTS`, `AUDIT_POLICY_JOB_SLOTS`, `AUDIT_SEMANTIC_JOB_SLOTS`), validado con `AuditExecutionConfigTest` y `AuditExecutionInspectorTest` (`32 tests, 70 assertions`).
+- **Documentación y Skills sincronizadas**: `AGENTS.md`, `README.md`, `website/docs/README.md`, `plans/deployment-and-ci.md`, `website/docs/deployment-and-ci.md`, `plans/docker-operations.md`, `website/docs/docker-operations.md`, `.knowledge/07-flujos-e2e/end-to-end-flows.md`, `.agent/skills/audfact-audit-gemini/SKILL.md`, `.agent/skills/audfact-runtime-docker/SKILL.md` y `plans/changelog.md`.
+
 ## [2026-12-02] — fix(sqlsrv): añadir `WITH (NOLOCK)` a `vw_discolnet_dispensas` en `DispensationModel`
 
 - **Problema resuelto**: Con `db2` apuntando al nodo primario (`169.46.6.53`, `RCSI = OFF`, aislamiento `ReadCommitted`), `DispensationModel::getDispensationRows()` aplicaba `WITH (NOLOCK)` en los `LEFT JOIN` auxiliares (`ContratosDispensacionReferenci`, `DatosMipresDetalle`) pero lo omitía en la vista principal `vw_discolnet_dispensas v`, pudiendo adquirir bloqueos compartidos (`S`/`IS`) contra tablas transaccionales del ERP bajo concurrencia.

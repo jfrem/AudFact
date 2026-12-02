@@ -16,7 +16,7 @@ final readonly class AuditExecutionConfig
     public const MAX_REQUEST_BYTES = 32768;
     public const MAX_INPUT_TOKENS = 8192;
     public const DEFAULT_JOB_SLOTS = 1;
-    public const MAX_JOB_SLOTS = 32;
+    public const MAX_JOB_SLOTS = 96;
     /** TTL en segundos de la clave audit:execution:heartbeat (SDD-BATCH-000, REQ-F1-06). */
     public const HEARTBEAT_TTL_SECONDS = 30;
     /** Edad máxima aceptada del heartbeat en milisegundos; fuente única para guarda, Lua y resume. */
@@ -35,8 +35,10 @@ final readonly class AuditExecutionConfig
             throw new \InvalidArgumentException('execution_configuration_invalid');
         }
         foreach ($stageJobSlots as $stage => $slots) {
-            if (AuditTaskStage::tryFrom((string) $stage) === null || !is_int($slots)
-                || $slots < 1 || $slots > self::MAX_JOB_SLOTS) {
+            if (
+                AuditTaskStage::tryFrom((string) $stage) === null || !is_int($slots)
+                || $slots < 1 || $slots > self::MAX_JOB_SLOTS
+            ) {
                 throw new \InvalidArgumentException('execution_job_slots_invalid');
             }
         }
@@ -149,7 +151,8 @@ final readonly class AuditExecutionConfig
         }
         if (($min !== null || $max !== null)
             && (filter_var($raw, FILTER_VALIDATE_INT) === false
-                || (int) $raw < ($min ?? 0) || (int) $raw > ($max ?? PHP_INT_MAX))) {
+                || (int) $raw < ($min ?? 0) || (int) $raw > ($max ?? PHP_INT_MAX))
+        ) {
             throw new \InvalidArgumentException($key . '_invalid');
         }
         return (int) $raw;
@@ -158,8 +161,10 @@ final readonly class AuditExecutionConfig
     public static function integer(string $key, ?int $default, int $min, int $max = PHP_INT_MAX): int
     {
         $raw = (string) Env::get($key, $default === null ? '' : (string) $default);
-        if (preg_match('/^[0-9]+$/D', $raw) !== 1 || filter_var($raw, FILTER_VALIDATE_INT) === false
-            || (int) $raw < $min || (int) $raw > $max) {
+        if (
+            preg_match('/^[0-9]+$/D', $raw) !== 1 || filter_var($raw, FILTER_VALIDATE_INT) === false
+            || (int) $raw < $min || (int) $raw > $max
+        ) {
             throw new \InvalidArgumentException($key . '_invalid');
         }
         return (int) $raw;
@@ -200,7 +205,8 @@ final readonly class AuditExecutionConfig
         $persistence = $redis->serverInfo('persistence');
         if (($config['appendonly'] ?? '') !== 'yes' || ($config['appendfsync'] ?? '') !== 'always'
             || ($config['maxmemory-policy'] ?? '') !== 'noeviction'
-            || ($persistence['aof_last_write_status'] ?? '') !== 'ok') {
+            || ($persistence['aof_last_write_status'] ?? '') !== 'ok'
+        ) {
             throw new \RuntimeException('execution_durability_required');
         }
     }

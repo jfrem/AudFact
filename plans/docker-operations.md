@@ -178,7 +178,7 @@ Redis se configura desde Compose mediante variables no sensibles:
 | `AUDIT_RESERVATION_TTL` | `86400` | Retencion de reservas por `DisId` durante 24h. |
 | `AUDIT_PERSISTENCE_QUEUE_TTL` | `604800` | Retencion de turnos, pendientes y deduplicacion de persistencia por job. |
 | `AUDIT_PERSISTENCE_JOB_SLOTS` | `2` | Slots 1..16 fijados por job; cambios de configuración afectan jobs nuevos. |
-| `AUDIT_ORCHESTRATION_JOB_SLOTS`, `AUDIT_EXTRACTION_JOB_SLOTS`, `AUDIT_POLICY_JOB_SLOTS`, `AUDIT_SEMANTIC_JOB_SLOTS` | `1` | Tareas simultáneas por job y etapa (1..16). Se aplican al reiniciar los workers; `1` conserva RR/cap1. |
+| `AUDIT_ORCHESTRATION_JOB_SLOTS`, `AUDIT_EXTRACTION_JOB_SLOTS`, `AUDIT_POLICY_JOB_SLOTS`, `AUDIT_SEMANTIC_JOB_SLOTS` | `1` | Tareas simultáneas por job y etapa (1..96). Se aplican al reiniciar los workers; `1` conserva RR/cap1. |
 | `AUDIT_DOCUMENT_CACHE_MAX_BYTES` | `268435456` | Presupuesto global de bytes JSON BLOB nuevos. |
 | `AUDIT_DOCUMENT_CACHE_MAX_ENTRIES` | `1024` | Presupuesto global de entradas BLOB nuevas. |
 | `AUDIT_DOCUMENT_CACHE_PRIORITY_SHARE_PERCENT` | `25` | Porcentaje (1..99) del presupuesto de caché para el carril VIP; el carril batch recibe el resto. |
