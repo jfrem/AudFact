@@ -170,7 +170,7 @@ flowchart LR
 ### 5.1 Mecánica interna de las 4 etapas planificadas (`FairAuditTaskQueue` + `AuditTaskRunner` + `AuditTaskCommitter`)
 1. **Planificación justa por job y carril (`FairAuditTaskQueue`):**
    - Mantiene listas round-robin de scopes (`audit:tasks:v2:{stage}:{lane}:jobs`), pendientes ordenados (`:job:{scope}:pending`), activos (`:active`), leases (`:leases`) y diferidos (`:delayed`).
-   - Limita la concurrencia por job mediante `jobSlots(stage)` (`AUDIT_<STAGE>_JOB_SLOTS`, default `1`, máx `32`), asigna un `lease` de **`600,000 ms` (10 min)** con `fence` incremental y, en workers de carril `all`, alterna `priority` vs `batch` en proporción **`3:1`** (`lane_turn % 4 === 3`).
+   - Limita la concurrencia por job mediante `jobSlots(stage)` (`AUDIT_<STAGE>_JOB_SLOTS`, default `1`, máx `96`), asigna un `lease` de **`600,000 ms` (10 min)** con `fence` incremental y, en workers de carril `all`, alterna `priority` vs `batch` en proporción **`3:1`** (`lane_turn % 4 === 3`).
 2. **Confirmación atómica con validación en seco (`AuditTaskCommitter::COMMIT` Lua):**
    - Verifica vigencia de `fence`, `lease_owner`, `lease_until_ms` y `evaluation_revision` optimista (si cambió concurrentemente devuelve **`RETRY_PREPARE`** y `AuditTaskRunner` reintenta hasta 3 veces antes de diferir `100 ms`).
    - Simula las transiciones en copia temporal antes de mutar Redis; al confirmar aplica `state_transitions`, `gemini_attempts`, `semantic_changes`, compacta el documento cuando llega a `evaluated` (borra `extraction_contract`, `fields_config`, `system_prompt` e `items` FDV), libera payload/artefactos de la tarea y encola los eventos salientes en **`audit:outbox:v2:pending`**.

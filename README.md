@@ -110,10 +110,10 @@ npm run dev
 | `AUDIT_WORKER_PERSISTENCE_REPLICAS`                                    | Réplicas globales de persistencia SQL (default: `12`)                                          |
 | `AUDIT_PERSISTENCE_QUEUE_TTL`                                          | TTL de turnos, pendientes y deduplicación de persistencia por job (default: `604800`)          |
 | `AUDIT_PERSISTENCE_JOB_SLOTS`                                          | Turnos por job (1..16, default `6`); Redis fija el valor al primer uso y conserva jobs existentes |
-| `AUDIT_ORCHESTRATION_JOB_SLOTS`                                          | Tareas simultáneas por job en orquestación (1..16, default `1` = contrato RR/cap1) |
-| `AUDIT_EXTRACTION_JOB_SLOTS`                                             | Tareas simultáneas por job en extracción (1..16, default `1`); comparten `GEMINI_QUOTA_MAX_INFLIGHT` |
-| `AUDIT_POLICY_JOB_SLOTS`                                                 | Tareas simultáneas por job en policy (1..16, default `1`) |
-| `AUDIT_SEMANTIC_JOB_SLOTS`                                               | Tareas simultáneas por job en semántica (1..16, default `1`) |
+| `AUDIT_ORCHESTRATION_JOB_SLOTS`                                          | Tareas simultáneas por job en orquestación (1..96, default `1` = contrato RR/cap1) |
+| `AUDIT_EXTRACTION_JOB_SLOTS`                                             | Tareas simultáneas por job en extracción (1..96, default `1`); comparten `GEMINI_QUOTA_MAX_INFLIGHT` |
+| `AUDIT_POLICY_JOB_SLOTS`                                                 | Tareas simultáneas por job en policy (1..96, default `1`) |
+| `AUDIT_SEMANTIC_JOB_SLOTS`                                               | Tareas simultáneas por job en semántica (1..96, default `1`) |
 | `AUDIT_IDEMPOTENCY_KEY_TTL`                                            | TTL en segundos de la barrera `X-Idempotency-Key` (default: `300`)                             |
 | `AUDIT_PENDING_RECLAIM_IDLE_MS`                                        | Idle mínimo antes de reclamar eventos pending abandonados (default: `600000`)                  |
 | `AUDIT_PENDING_RECLAIM_INTERVAL_MS`                                    | Intervalo de escaneo de pending por worker (default: `30000`)                                  |

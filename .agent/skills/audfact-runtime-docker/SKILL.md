@@ -120,7 +120,7 @@ El frontend Next.js en desarrollo suele usar `npm run dev` en el host o un mount
 | `AUDIT_WORKER_POLICY_REPLICAS` | `8` | Default Compose del worker de reglas |
 | `AUDIT_WORKER_PERSISTENCE_REPLICAS` | `12` | Default Compose de réplicas SQL globales; un turno activo por slot |
 | `AUDIT_PERSISTENCE_JOB_SLOTS` | `2` | Slots 1..16 fijados en Redis por job; cambiar configuración afecta jobs nuevos |
-| `AUDIT_ORCHESTRATION_JOB_SLOTS`, `AUDIT_EXTRACTION_JOB_SLOTS`, `AUDIT_POLICY_JOB_SLOTS`, `AUDIT_SEMANTIC_JOB_SLOTS` | `1` | Tareas simultáneas por job y etapa (1..16); aplican al reiniciar workers, sin migración de Redis |
+| `AUDIT_ORCHESTRATION_JOB_SLOTS`, `AUDIT_EXTRACTION_JOB_SLOTS`, `AUDIT_POLICY_JOB_SLOTS`, `AUDIT_SEMANTIC_JOB_SLOTS` | `1` | Tareas simultáneas por job y etapa (1..96); aplican al reiniciar workers, sin migración de Redis |
 | `AUDIT_PENDING_RECLAIM_IDLE_MS` | `600000` | Idle mínimo antes de reclamar eventos pending abandonados |
 | `AUDIT_PENDING_RECLAIM_INTERVAL_MS` | `30000` | Intervalo de escaneo de pending por worker |
 | `AUDIT_JOB_TTL` | `604800` | Retencion de estado de jobs batch async en Redis |

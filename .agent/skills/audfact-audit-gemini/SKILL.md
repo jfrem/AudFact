@@ -189,7 +189,7 @@ lectura o si se pierde el índice; el miembro `__ready` no cuenta como scope.
 | `AUDIT_RESERVATION_TTL` | TTL de reservas por `DisId` en Redis (default 86400) |
 | `AUDIT_WORKER_PERSISTENCE_REPLICAS` | Réplicas SQL globales (default 6); la cola limita a un activo por slot |
 | `AUDIT_PERSISTENCE_JOB_SLOTS` | Slots 1..16 (default 2), fijados en Redis al primer uso; cambios afectan jobs nuevos |
-| `AUDIT_ORCHESTRATION_JOB_SLOTS` / `AUDIT_EXTRACTION_JOB_SLOTS` / `AUDIT_POLICY_JOB_SLOTS` / `AUDIT_SEMANTIC_JOB_SLOTS` | Tareas simultáneas por job y etapa en `FairAuditTaskQueue` (1..16, default 1 = RR/cap1); `:active` guarda el contador de turnos por scope |
+| `AUDIT_ORCHESTRATION_JOB_SLOTS` / `AUDIT_EXTRACTION_JOB_SLOTS` / `AUDIT_POLICY_JOB_SLOTS` / `AUDIT_SEMANTIC_JOB_SLOTS` | Tareas simultáneas por job y etapa en `FairAuditTaskQueue` (1..96, default 1 = RR/cap1); `:active` guarda el contador de turnos por scope |
 | `AUDIT_PERSISTENCE_QUEUE_TTL` | TTL de turnos, pendientes y deduplicación de persistencia (default 604800) |
 | `AUDIT_FDV_TTL` | TTL de la FDV completa en Redis |
 | `AUDIT_INTERNAL_API_BASE` | Base URL que los workers usan para la API interna (FDV/catalogos/adjuntos) |
