@@ -231,6 +231,8 @@ public function countItems(array $filters = []): int
 6. **No hardcodear valores de filtros** — usar siempre el array `$filters` inyectado desde el controlador.
 7. **No bindear arrays directamente a parámetros PDO** — El driver SQLSRV lo interpreta como *Table-Valued Parameter* y lanza error `SQLSTATE[IMSSP]`. Itera el array y mapea variables escalares con `bindValue`.
 8. **No usar Expresiones de Tabla Comunes (CTEs / `WITH`) con placeholders nombrados en pdo_sqlsrv**: El driver de SQL Server para PDO falla al mapear y contar descriptores de parámetros nombrados dentro de CTEs, lanzando el error `SQLSTATE[07002]: COUNT field incorrect or syntax error`. En su lugar, usa subqueries convencionales derivadas en la cláusula `FROM`, las cuales son completamente compatibles con placeholders nombrados y semánticamente idénticas para el optimizador de SQL Server.
+9. **Usar `PDO::SQLSRV_ATTR_DIRECT_QUERY => true` en scripts multi-sentencia con tablas temporales `#temp`**: Sin esta opción, `pdo_sqlsrv` envuelve el script (`#DISP`, `#CRUZE`, `#ADJ`, `#Sopo` en `InvoicesModel`) en `sp_prepexec` y compila el plan antes de que existan las tablas temporales y sus índices clustered, degradando significativamente el tiempo de ejecución.
+10. **No enlazar `:facNitSec` como `PDO::PARAM_INT` contra columnas `NVARCHAR(20)`**: En `DiscolmetsGx2QA`, `Dispensacion.DisNitSec` es `NVARCHAR(20)`; pasar `PDO::PARAM_INT` dispara `CONVERT_IMPLICIT(int, d.DisNitSec)` por precedencia de tipos en SQL Server. Enlazar siempre como `(string)` con `PDO::PARAM_STR`.
 
 ## Cross-references
 - **`audfact-audit-gemini`**: `DispensationModel` y `AttachmentsModel` son consumidos por el Worker.
@@ -251,7 +253,7 @@ $sql = "SELECT DisId, Dispensa
 
 return $this->read(function (\PDO $pdo) use ($sql, $facNitSec, $date, $offset, $pageSize): array {
     $stmt = $pdo->prepare($sql);
-    $stmt->bindValue(':facNitSec', $facNitSec, \PDO::PARAM_INT);
+    $stmt->bindValue(':facNitSec', (string) $facNitSec, \PDO::PARAM_STR);
     $stmt->bindValue(':date', $date, \PDO::PARAM_STR);
     $stmt->bindValue(':offset', $offset, \PDO::PARAM_INT);
     $stmt->bindValue(':pageSize', $pageSize, \PDO::PARAM_INT);

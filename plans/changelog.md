@@ -1,5 +1,13 @@
 # Changelog AudFact
 
+## [2026-12-02] — perf(sqlsrv): ejecución directa `PDO::SQLSRV_ATTR_DIRECT_QUERY` y bind `PDO::PARAM_STR` de `:facNitSec` en `InvoicesModel`
+
+- **Problema resuelto**: En `InvoicesModel` (`searchInvoices`, `countInvoices` y `getInvoicesForAuditBatch`), preparar el script procedimental multi-sentencia con tablas temporales (`#DISP`, `#CRUZE`, `#ADJ`, `#Sopo`) sin `PDO::SQLSRV_ATTR_DIRECT_QUERY => true` lo envolvía en `sp_prepexec` (añadiendo ~13.3 s de sobrecarga en barridos anuales de 10,000 filas sobre el nodo primario: `44.2 s` vs `30.9 s`). Además, enlazar `:facNitSec` con `PDO::PARAM_INT` contra `Dispensacion.DisNitSec NVARCHAR(20)` forzaba `CONVERT_IMPLICIT(int, d.DisNitSec)` por precedencia de tipos en SQL Server.
+- **Cambios**:
+  - `app/Models/InvoicesModel.php`: activado `[PDO::SQLSRV_ATTR_DIRECT_QUERY => true]` en `searchInvoices()`, `countInvoices()` y `getInvoicesForAuditBatch()` (combinado con `PDO::SQLSRV_ATTR_QUERY_TIMEOUT` cuando aplique), y cambiado el enlace de `:facNitSec` a `(string)` con `PDO::PARAM_STR` en `bindInvoiceFilters()` y `getInvoicesForAuditBatch()` (junto a `PDO::PARAM_STR` explícito en fechas y cursores).
+  - `tests/Models/InvoicesModelTest.php`: ampliado `FakePdoStatement` para registrar tipos PDO (`$boundTypes`) y actualizadas las aserciones de `searchInvoices`, `countInvoices` y `getInvoicesForAuditBatch` para verificar `PDO::SQLSRV_ATTR_DIRECT_QUERY => true` y `:facNitSec` como `'2426'` (`PDO::PARAM_STR`).
+- **Documentación y Skills sincronizadas**: `.agent/skills/audfact-sqlsrv-models/SKILL.md`, `plans/database-schema.md`, `website/docs/database-schema.md`, `.knowledge/04-base-de-datos/database-model.md` y `plans/changelog.md`.
+
 ## [2026-12-01] — fix(audit): preservar códigos CUM compuestos con guion en `evaluateSubsetField()` (`clean-rebuild-policy`)
 
 - **Problema resuelto**: En `DocumentPolicyEngine::evaluateSubsetField()`, invocar `TextNormalization::normalizeText()` antes de `AuditFindingRules::tokenizeCodeField()` reemplazaba `-` por espacio, partiendo códigos CUM compuestos como `19982562-8` en `['19982562', '8']`. Esto producía mensajes rotos (`"El código '8'..."` / `"El código '20228828, 1'..."`) y riesgo de falso `COINCIDE` si otro ítem del documento compartía el sufijo `-8`.

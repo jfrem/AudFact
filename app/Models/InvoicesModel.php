@@ -51,7 +51,7 @@ class InvoicesModel extends Model
             $offset,
             $pageSize
         ): array {
-            $stmt = $connection->prepare($sql);
+            $stmt = $connection->prepare($sql, [PDO::SQLSRV_ATTR_DIRECT_QUERY => true]);
             $this->bindInvoiceFilters($stmt, $filters);
             $stmt->bindValue(':offset', $offset, PDO::PARAM_INT);
             $stmt->bindValue(':pageSize', $pageSize, PDO::PARAM_INT);
@@ -100,7 +100,7 @@ class InvoicesModel extends Model
         $sql = $this->buildOptimizedBatchSql($finalSelect);
 
         $row = $this->read(function (PDO $connection) use ($sql, $filters): array|false {
-            $stmt = $connection->prepare($sql);
+            $stmt = $connection->prepare($sql, [PDO::SQLSRV_ATTR_DIRECT_QUERY => true]);
             $this->bindInvoiceFilters($stmt, $filters);
             $stmt->execute();
 
@@ -230,9 +230,9 @@ class InvoicesModel extends Model
      */
     private function bindInvoiceFilters(PDOStatement $stmt, array $filters): void
     {
-        $stmt->bindValue(':facNitSec', (int) $filters['facNitSec'], PDO::PARAM_INT);
-        $stmt->bindValue(':dateFromD', (string) $filters['dateFrom']);
-        $stmt->bindValue(':dateToD', (string) $filters['dateTo']);
+        $stmt->bindValue(':facNitSec', (string) $filters['facNitSec'], PDO::PARAM_STR);
+        $stmt->bindValue(':dateFromD', (string) $filters['dateFrom'], PDO::PARAM_STR);
+        $stmt->bindValue(':dateToD', (string) $filters['dateTo'], PDO::PARAM_STR);
     }
 
     /**
@@ -304,9 +304,10 @@ class InvoicesModel extends Model
             ? (string) substr((string) $cursor['date'], 0, 10)
             : $dateFrom;
 
-        $options = $queryTimeoutSeconds !== null && $queryTimeoutSeconds > 0
-            ? [PDO::SQLSRV_ATTR_QUERY_TIMEOUT => $queryTimeoutSeconds]
-            : [];
+        $options = [PDO::SQLSRV_ATTR_DIRECT_QUERY => true];
+        if ($queryTimeoutSeconds !== null && $queryTimeoutSeconds > 0) {
+            $options[PDO::SQLSRV_ATTR_QUERY_TIMEOUT] = $queryTimeoutSeconds;
+        }
 
         $result = $this->read(function (PDO $connection) use (
             $sql,
@@ -318,17 +319,17 @@ class InvoicesModel extends Model
             $options
         ): array {
             $stmt = $connection->prepare($sql, $options);
-            $stmt->bindValue(':facNitSec', $facNitSec, PDO::PARAM_INT);
-            $stmt->bindValue(':dateFromD', $effectiveDateFrom);
-            $stmt->bindValue(':dateToD', $dateTo);
+            $stmt->bindValue(':facNitSec', (string) $facNitSec, PDO::PARAM_STR);
+            $stmt->bindValue(':dateFromD', $effectiveDateFrom, PDO::PARAM_STR);
+            $stmt->bindValue(':dateToD', $dateTo, PDO::PARAM_STR);
 
             if ($cursorWhere !== '') {
-                $stmt->bindValue(':cursorDate1', (string) $cursor['date']);
-                $stmt->bindValue(':cursorDate2', (string) $cursor['date']);
-                $stmt->bindValue(':cursorDate3', (string) $cursor['date']);
-                $stmt->bindValue(':cursorDisId1', (string) $cursor['disId']);
-                $stmt->bindValue(':cursorDisId2', (string) $cursor['disId']);
-                $stmt->bindValue(':cursorDispensa1', (string) $cursor['dispensa']);
+                $stmt->bindValue(':cursorDate1', (string) $cursor['date'], PDO::PARAM_STR);
+                $stmt->bindValue(':cursorDate2', (string) $cursor['date'], PDO::PARAM_STR);
+                $stmt->bindValue(':cursorDate3', (string) $cursor['date'], PDO::PARAM_STR);
+                $stmt->bindValue(':cursorDisId1', (string) $cursor['disId'], PDO::PARAM_STR);
+                $stmt->bindValue(':cursorDisId2', (string) $cursor['disId'], PDO::PARAM_STR);
+                $stmt->bindValue(':cursorDispensa1', (string) $cursor['dispensa'], PDO::PARAM_STR);
             }
 
             $stmt->execute();

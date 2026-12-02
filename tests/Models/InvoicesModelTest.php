@@ -25,6 +25,7 @@ final class InvoicesModelTest extends TestCase
         ], 2, 50);
 
         $this->assertSame([['DisId' => '1']], $result);
+        $this->assertSame([PDO::SQLSRV_ATTR_DIRECT_QUERY => true], $pdo->preparedOptions);
         $this->assertStringContainsString('INTO #DISP', $pdo->preparedSql);
         $this->assertStringContainsString('GROUP BY d.DisNitSec,dd.DisDetNro', $pdo->preparedSql);
         $this->assertStringContainsString('d.DisFecSol >= CAST(:dateFromD AS date) AND d.DisFecSol < DATEADD(day, 1, CAST(:dateToD AS date))', $pdo->preparedSql);
@@ -40,9 +41,14 @@ final class InvoicesModelTest extends TestCase
         
         $this->assertSame('2025-07-01', $pdo->statement->boundValues[':dateFromD']);
         $this->assertSame('2025-07-01', $pdo->statement->boundValues[':dateToD']);
-        $this->assertSame(2426, $pdo->statement->boundValues[':facNitSec']);
+        $this->assertSame('2426', $pdo->statement->boundValues[':facNitSec']);
         $this->assertSame(50, $pdo->statement->boundValues[':offset']);
         $this->assertSame(50, $pdo->statement->boundValues[':pageSize']);
+        $this->assertSame(PDO::PARAM_STR, $pdo->statement->boundTypes[':facNitSec']);
+        $this->assertSame(PDO::PARAM_STR, $pdo->statement->boundTypes[':dateFromD']);
+        $this->assertSame(PDO::PARAM_STR, $pdo->statement->boundTypes[':dateToD']);
+        $this->assertSame(PDO::PARAM_INT, $pdo->statement->boundTypes[':offset']);
+        $this->assertSame(PDO::PARAM_INT, $pdo->statement->boundTypes[':pageSize']);
     }
 
     public function testCountInvoicesUsesSameCandidateFilters(): void
@@ -58,11 +64,13 @@ final class InvoicesModelTest extends TestCase
         ]);
 
         $this->assertSame(7, $total);
+        $this->assertSame([PDO::SQLSRV_ATTR_DIRECT_QUERY => true], $pdo->preparedOptions);
         $this->assertStringContainsString('SELECT COUNT(1) AS total', $pdo->preparedSql);
         $this->assertStringContainsString('d.DisFecSol >= CAST(:dateFromD AS date) AND d.DisFecSol < DATEADD(day, 1, CAST(:dateToD AS date))', $pdo->preparedSql);
         $this->assertStringContainsString('GROUP BY d.DisNitSec,dd.DisDetNro', $pdo->preparedSql);
 
-        $this->assertSame(2426, $pdo->statement->boundValues[':facNitSec']);
+        $this->assertSame('2426', $pdo->statement->boundValues[':facNitSec']);
+        $this->assertSame(PDO::PARAM_STR, $pdo->statement->boundTypes[':facNitSec']);
         $this->assertSame('2025-07-01', $pdo->statement->boundValues[':dateFromD']);
         $this->assertSame('2025-07-30', $pdo->statement->boundValues[':dateToD']);
     }
@@ -101,6 +109,8 @@ final class InvoicesModelTest extends TestCase
         $this->assertStringContainsString('s.fecha > :cursorDate1', $pdo->preparedSql);
         $this->assertStringContainsString('ORDER BY s.fecha ASC, s.DisId ASC, s.Dispensa ASC', $pdo->preparedSql);
         $this->assertStringContainsString("where s.SopOk='1' and s.estSop = 'P'", $pdo->preparedSql);
+        $this->assertSame('2426', $pdo->statement->boundValues[':facNitSec']);
+        $this->assertSame(PDO::PARAM_STR, $pdo->statement->boundTypes[':facNitSec']);
         $this->assertSame('2025-07-10', $pdo->statement->boundValues[':dateFromD']);
         $this->assertSame('2025-07-10T00:00:00', $pdo->statement->boundValues[':cursorDate1']);
         $this->assertSame('2025-07-10T00:00:00', $pdo->statement->boundValues[':cursorDate2']);
@@ -143,10 +153,17 @@ final class InvoicesModelTest extends TestCase
         $model = $this->makeModelWithReadDb($pdo);
 
         $model->getInvoicesForAuditBatch(2426, '2025-07-01', '2025-07-30', 50, null, 'job-1', 300);
-        $this->assertSame([PDO::SQLSRV_ATTR_QUERY_TIMEOUT => 300], $pdo->preparedOptions);
+        $this->assertSame([
+            PDO::SQLSRV_ATTR_DIRECT_QUERY => true,
+            PDO::SQLSRV_ATTR_QUERY_TIMEOUT => 300,
+        ], $pdo->preparedOptions);
+        $this->assertSame('2426', $pdo->statement->boundValues[':facNitSec']);
+        $this->assertSame(PDO::PARAM_STR, $pdo->statement->boundTypes[':facNitSec']);
 
         $model->getInvoicesForAuditBatch(2426, '2025-07-01', '2025-07-30', 50, null);
-        $this->assertSame([], $pdo->preparedOptions);
+        $this->assertSame([PDO::SQLSRV_ATTR_DIRECT_QUERY => true], $pdo->preparedOptions);
+        $this->assertSame('2426', $pdo->statement->boundValues[':facNitSec']);
+        $this->assertSame(PDO::PARAM_STR, $pdo->statement->boundTypes[':facNitSec']);
     }
 
     public function testBatchLimitIsCappedAtFreezeLimit(): void
@@ -193,17 +210,20 @@ final class FakePdo extends PDO
 final class FakePdoStatement extends PDOStatement
 {
     public array $boundValues = [];
+    public array $boundTypes = [];
     public array $result = [];
 
     public function bindParam(string|int $param, mixed &$var, int $type = PDO::PARAM_STR, int $maxLength = 0, mixed $driverOptions = null): bool
     {
         $this->boundValues[$param] = $var;
+        $this->boundTypes[$param] = $type;
         return true;
     }
 
     public function bindValue(string|int $param, mixed $value, int $type = PDO::PARAM_STR): bool
     {
         $this->boundValues[$param] = $value;
+        $this->boundTypes[$param] = $type;
         return true;
     }
 
