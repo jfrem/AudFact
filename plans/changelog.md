@@ -1,5 +1,13 @@
 # Changelog AudFact
 
+## [2026-12-02] — fix(audit): re-resolución fresca en SQL ante metadato físico obsoleto (`BLOB → Drive`) en `AttachmentDownloadService` (`clean-rebuild-policy`)
+
+- **Problema resuelto**: En lotes masivos con varias horas entre orquestación (`document_registered`) y descarga (`AttachmentDownloadWorker`), el ERP migraba adjuntos de `BLOB` a Google Drive (`AdjDisDocUrl` activa + `DATALENGTH(AdjDisDoc) = NULL`), haciendo que `AttachmentDownloadService::download()` fallara con `SOURCE_EMPTY` (`"BLOB vacío para adjunto"`) al confiar únicamente en `physical_attachment` del evento (`29` de `42` auditorías en `audit.dlq`).
+- **Cambios**:
+  - `app/Services/Audit/Pipeline/AttachmentDownloadService.php`: refactorizado `download()` manteniendo intacto el contrato público para usar `$metadata` como hint optimista y, solo ante `AttachmentDownloadException::SOURCE_EMPTY` o `SOURCE_NOT_FOUND`, consultar una única vez la fila fresca en SQL (`retryWithFreshRow`) y reintentar la descarga únicamente si cambió la llave de origen (`storageKey`: `AttachmentStorageType` o `AdjDisDocUrl`), registrando `Logger::info` estructurado; simplificados además `downloadFromDrive()`, detección MIME (`resolveMime`) y helpers internos.
+  - `tests/Unit/Services/Audit/Pipeline/AttachmentDownloadServiceTest.php`: añadidas 5 pruebas unitarias para migración `BLOB → URL`, no-reintento si SQL sigue en `BLOB`, recuperación de `URL` 404 con nueva `AdjDisDocUrl`, exclusión de `INCOMPLETE_TRANSFER` y no-doble-consulta sin `$metadata`.
+- **Documentación y Skills sincronizadas**: `.agent/skills/audfact-audit-gemini/SKILL.md`, `.knowledge/07-flujos-e2e/end-to-end-flows.md` y `plans/changelog.md`.
+
 ## [2026-12-02] — perf(audit): elevar `AuditExecutionConfig::MAX_JOB_SLOTS` de `32` a `96` para escalar paralelismo por job
 
 - **Problema resuelto**: En lotes anuales masivos (`10,000` auditorías / `> 40,000` documentos), `AuditExecutionConfig::MAX_JOB_SLOTS = 32` acotaba `AUDIT_EXTRACTION_JOB_SLOTS` a `32` extracciones simultáneas por job (~`1.87 docs/s`), subutilizando la cuota de `GEMINI_QUOTA_MAX_INFLIGHT=128` (`20,000 RPM`) y los recursos del servidor (`16` vCPUs, ~`16 %` CPU) mientras mantenía cerrada la compuerta de caché documental por antigüedad (`> 30 min`).

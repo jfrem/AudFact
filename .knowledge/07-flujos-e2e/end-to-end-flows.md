@@ -180,7 +180,7 @@ flowchart LR
 - **Histéresis anti-saturación de memoria Redis:**
   - **Cierra compuerta (`PAUSED`)** si `AuditDocumentCache` alcanza **`≥ 90%`** de bytes o entradas, o si con ocupación `≥ 10%` el blob más antiguo supera **`≥ 50%` del TTL**.
   - **Reabre compuerta (`WAITED`)** cuando bytes y entradas bajan a **`≤ 70%`** y la edad del blob más antiguo cae a **`≤ 25%` del TTL**.
-- Tras descargar de Google Drive o SQL BLOB, calcula SHA-256 (`document_hash`), guarda en `audit:blob:{auditId}:{documentId}:{hash}` y publica `document_downloaded`.
+- Tras descargar de Google Drive o SQL BLOB, calcula SHA-256 (`document_hash`), guarda en `audit:blob:{auditId}:{documentId}:{hash}` y publica `document_downloaded`. Si el metadato optimista del evento (`physical_attachment`) falla por `SOURCE_EMPTY` o `SOURCE_NOT_FOUND` (por ejemplo, migración `BLOB → URL` en el ERP entre orquestación y descarga), `AttachmentDownloadService` refresca una sola vez la fila desde SQL y reintenta únicamente si cambió el origen o `AdjDisDocUrl`.
 
 ### 5.3 Extracción multimodal y presupuesto global (`DocumentExtractionWorker` + `GeminiQuotaBudget`)
 - `AuditDocumentInput` recupera el binario desde `AuditDocumentCache` o lo re-descarga desde origen verificando el SHA-256 esperado.
