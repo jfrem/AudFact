@@ -304,7 +304,7 @@ class GeminiGateway
         }
         $timeout = min((int) Env::get('GEMINI_TIMEOUT', 300), max(0.001, ((int) $context['deadline_ms'] - $now) / 1000));
         if ($method === 'countTokens') {
-            $timeout = min(20, $timeout);
+            $timeout = min(60, $timeout);
         }
         $start = hrtime(true);
         try {
@@ -319,15 +319,19 @@ class GeminiGateway
             if ($method === 'generateContent') {
                 $this->saveDebugLog($body, ['error' => $e->getMessage()], $context, 'http_error');
             }
-            throw new GeminiOperationException($context['operation'], durationMs: (int) ((hrtime(true) - $start) / 1000000), unknownResult: true);
+            $detail = preg_match('/cURL error (\d+)/', $e->getMessage(), $m) === 1 ? 'curl_' . $m[1] : 'transport_error';
+            throw new GeminiOperationException($context['operation'], durationMs: (int) ((hrtime(true) - $start) / 1000000), unknownResult: true, detail: $detail);
         }
         $code = $response->getStatusCode();
         if ($code < 200 || $code >= 300) {
             $header = trim($response->getHeaderLine('Retry-After'));
             $retry = ctype_digit($header) ? (int) $header * 1000 : max(0, ((strtotime($header) ?: 0) * 1000) - $now);
+            $rawBody = (string) $response->getBody();
+            $decoded = json_decode($rawBody, true);
+            $detail = is_string($decoded['error']['status'] ?? null) ? $decoded['error']['status'] : null;
             $reason = null;
             if ($code === 400 && ($context['task_type'] ?? '') === self::TASK_EXTRACTION) {
-                $message = strtolower((string) (json_decode((string) $response->getBody(), true)['error']['message'] ?? ''));
+                $message = strtolower((string) (is_array($decoded) ? ($decoded['error']['message'] ?? '') : ''));
                 $reason = match (true) {
                     str_contains($message, 'no pages') => \App\Services\Audit\Pipeline\DocumentRejectionReason::EMPTY_PDF_NO_PAGES,
                     str_contains($message, 'corrupt') => \App\Services\Audit\Pipeline\DocumentRejectionReason::CORRUPTED_DOCUMENT,
@@ -337,9 +341,9 @@ class GeminiGateway
                 };
             }
             if ($method === 'generateContent') {
-                $this->saveDebugLog($body, ['error' => (string) $response->getBody(), 'http_status' => $code], $context, 'http_error');
+                $this->saveDebugLog($body, ['error' => $rawBody, 'http_status' => $code], $context, 'http_error');
             }
-            throw new GeminiOperationException($context['operation'], $code, $retry, $reason, (int) ((hrtime(true) - $start) / 1000000));
+            throw new GeminiOperationException($context['operation'], $code, $retry, $reason, (int) ((hrtime(true) - $start) / 1000000), detail: $detail);
         }
         try {
             $result = json_decode((string) $response->getBody(), true, 512, JSON_THROW_ON_ERROR);
@@ -347,13 +351,13 @@ class GeminiGateway
             if ($method === 'generateContent') {
                 $this->saveDebugLog($body, ['error' => 'invalid_json_response'], $context, 'runtime_error');
             }
-            throw new GeminiOperationException($context['operation'], $code, durationMs: (int) ((hrtime(true) - $start) / 1000000));
+            throw new GeminiOperationException($context['operation'], $code, durationMs: (int) ((hrtime(true) - $start) / 1000000), detail: 'invalid_json_response');
         }
         if (!is_array($result)) {
             if ($method === 'generateContent') {
                 $this->saveDebugLog($body, ['error' => 'response_not_array'], $context, 'runtime_error');
             }
-            throw new GeminiOperationException($context['operation'], $code, durationMs: (int) ((hrtime(true) - $start) / 1000000));
+            throw new GeminiOperationException($context['operation'], $code, durationMs: (int) ((hrtime(true) - $start) / 1000000), detail: 'response_not_array');
         }
         if ($method === 'generateContent') {
             $this->saveDebugLog($body, $result, $context, 'success');

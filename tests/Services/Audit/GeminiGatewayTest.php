@@ -336,7 +336,7 @@ final class GeminiGatewayTest extends TestCase
         // La ruta durable v2 no debe consultar ni incrementar contadores de Circuit Breaker ante fallos del proveedor:
         $redis->expects($this->never())->method('get');
         $redis->expects($this->never())->method('incr');
-        $handler = new MockHandler([new Response($httpCode, ['Retry-After' => '1'], '{"error":{"message":"test"}}')]);
+        $handler = new MockHandler([new Response($httpCode, ['Retry-After' => '1'], '{"error":{"status":"UNAVAILABLE","message":"test"}}')]);
         $gateway = $this->singleOperationGateway($handler, $redis);
 
         // Act:
@@ -349,6 +349,15 @@ final class GeminiGatewayTest extends TestCase
             self::assertSame($operation, $error->operation);
             self::assertSame(1000, $error->retryAfterMs);
             self::assertFalse($error->unknownResult);
+            self::assertSame('UNAVAILABLE', $error->detail);
+            $ctx = $error->context();
+            self::assertSame($operation, $ctx['operation']);
+            self::assertSame($httpCode, $ctx['http_status']);
+            self::assertFalse($ctx['unknown_result']);
+            self::assertSame('UNAVAILABLE', $ctx['detail']);
+            self::assertSame(1000, $ctx['retry_after_ms']);
+            self::assertArrayHasKey('duration_ms', $ctx);
+            self::assertArrayNotHasKey('message', $ctx);
             self::assertCount(0, $handler);
         }
     }
@@ -362,7 +371,10 @@ final class GeminiGatewayTest extends TestCase
         // La ruta durable v2 no debe consultar ni incrementar contadores de Circuit Breaker ante fallos de red:
         $redis->expects($this->never())->method('get');
         $redis->expects($this->never())->method('incr');
-        $handler = new MockHandler([new ConnectException('Connection refused', new Request('POST', 'https://example.test'))]);
+        $handler = new MockHandler([new ConnectException(
+            'cURL error 28: Operation timed out after 10000 ms for https://generativelanguage.googleapis.com/secret',
+            new Request('POST', 'https://example.test')
+        )]);
         $gateway = $this->singleOperationGateway($handler, $redis);
 
         // Act:
@@ -374,8 +386,51 @@ final class GeminiGatewayTest extends TestCase
             self::assertSame(0, $error->httpCode);
             self::assertSame($operation, $error->operation);
             self::assertTrue($error->unknownResult);
+            self::assertSame('curl_28', $error->detail);
+            $ctx = $error->context();
+            self::assertSame(0, $ctx['http_status']);
+            self::assertTrue($ctx['unknown_result']);
+            self::assertSame('curl_28', $ctx['detail']);
+            self::assertStringNotContainsString('https://', (string) json_encode($ctx));
             self::assertCount(0, $handler);
         }
+    }
+
+    public function testSingleOperationDiscardsUnsafeDetailAndClassifiesInvalidResponses(): void
+    {
+        $redis = $this->createMock(RedisClient::class);
+        $redis->method('isAvailable')->willReturn(true);
+
+        $cases = [
+            [new Response(500, [], '{"error":{"status":"unsafe free text with PII 123","message":"secret"}}'), null],
+            [new Response(200, [], 'not-json'), 'invalid_json_response'],
+            [new Response(200, [], '"scalar"'), 'response_not_array'],
+        ];
+
+        foreach ($cases as [$response, $expectedDetail]) {
+            try {
+                $this->singleOperationGateway(new MockHandler([$response]), $redis)
+                    ->sendSingleAttempt(['contents' => []], $this->singleOperationContext('generate_content'));
+                self::fail('Debe propagar GeminiOperationException');
+            } catch (GeminiOperationException $error) {
+                self::assertSame($expectedDetail, $error->context()['detail'] ?? null);
+            }
+        }
+    }
+
+    public function testCountInputTokensCapsTimeoutAtSixtySecondsWithinDeadline(): void
+    {
+        $redis = $this->createMock(RedisClient::class);
+        $redis->method('isAvailable')->willReturn(true);
+
+        $container = [];
+        $stack = HandlerStack::create(new MockHandler([new Response(200, [], '{"totalTokens":10}')]));
+        $stack->push(Middleware::history($container));
+        $gateway = new GeminiGateway(new Client(['handler' => $stack]), 'test-key', new GeminiConfig(model: 'test-model'), cbRedis: $redis);
+
+        $gateway->countInputTokens(['contents' => []], $this->singleOperationContext('count_tokens'));
+
+        self::assertSame(60, $container[0]['options']['timeout'] ?? null);
     }
 
     public static function singleOperations(): iterable

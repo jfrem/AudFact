@@ -66,6 +66,9 @@ final class AuditTaskRunner
             $permanent = ($error instanceof GeminiResponseException && !$error->retryable())
                 || $error instanceof \DomainException || $error instanceof \InvalidArgumentException
                 || ($error instanceof GeminiOperationException && in_array($error->httpCode, [400, 401, 403, 404], true));
+            $providerContext = ($error instanceof GeminiResponseException || $error instanceof GeminiOperationException)
+                ? $error->context()
+                : null;
             $operation = $error instanceof GeminiResponseException ? 'generate_content'
                 : ($error instanceof GeminiOperationException ? $error->operation : $task->record['operation']);
             $attempt = $operation === $task->record['operation'] ? (int) $task->record['operation_attempt'] : 0;
@@ -87,13 +90,17 @@ final class AuditTaskRunner
                 $effects['state_transitions'][] = AuditTaskEffects::transition($task, 'fail_audit', null, $payload);
                 $event = AuditTaskEffects::followUp($task, AuditEvent::TYPE_AUDIT_FAILED, $payload, $task->record['document_id'], 'failed');
                 $effects['outbox'][] = AuditTaskEffects::event($task, $event, 'failed');
-                $dlq = AuditTaskEffects::followUp($task, AuditEvent::TYPE_DEAD_LETTER, [
+                $dlqPayload = [
                     'failed_event_type' => $task->event()->eventType, 'failed_stage' => $stage->value,
                     'attempts' => $attempt + 1,
                     'last_error_code' => $lastErrorCode,
                     'last_error_message' => $lastErrorMessage,
                     'original_event' => $task->event()->toArray(),
-                ], $task->record['document_id'], 'dead-letter');
+                ];
+                if ($providerContext !== null) {
+                    $dlqPayload['provider_context'] = $providerContext;
+                }
+                $dlq = AuditTaskEffects::followUp($task, AuditEvent::TYPE_DEAD_LETTER, $dlqPayload, $task->record['document_id'], 'dead-letter');
                 $effects['outbox'][] = AuditTaskEffects::event($task, $dlq, 'dead-letter');
                 $result = $this->committer->commit($task->record, $effects);
                 $this->finishCommit($worker, $task, $result);
@@ -101,7 +108,7 @@ final class AuditTaskRunner
             Logger::warning('Audit task operation failed', ['task_id' => $task->id(), 'stage' => $stage->value,
                 'error_class' => get_class($error), 'error_message' => $this->sanitizeErrorMessage($error, 240),
                 'operation_attempt' => $attempt + 1,
-                'provider_context' => $error instanceof GeminiResponseException ? $error->context() : null]);
+                'provider_context' => $providerContext]);
         }
         return true;
     }
