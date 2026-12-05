@@ -1,5 +1,15 @@
 # Changelog AudFact
 
+## [2026-12-03] — feat(audit): enriquecer observabilidad segura de `GeminiOperationException` en logs y DLQ
+
+- **Problema resuelto**: Ante fallos transitorios o de red en `GeminiGateway::executeSingleOperation()` (`gemini_operation_failed`), `AuditTaskRunner` y `dead_letter` registraban `provider_context: null`, impidiendo distinguir desde los logs o `audit.dlq` si el origen fue HTTP `429`/`503`/`500` de Gemini (`UNAVAILABLE`, `RESOURCE_EXHAUSTED`), JSON inválido o un timeout/corte cURL (`curl_28`, etc.).
+- **Cambios**:
+  - `app/Services/Audit/GeminiOperationException.php`: añadido parámetro opcional `?string $detail = null` y método `context()` que expone `operation`, `http_status`, `unknown_result`, `duration_ms` y (cuando aplican) `retry_after_ms`, `detail` (validado con `/^[A-Za-z0-9_]{1,64}$/D`) y `document_rejection_reason`, sin URLs, cuerpos crudos ni PII.
+  - `app/Services/Audit/GeminiGateway.php`: propagado `detail` desde `executeSingleOperation()` para errores cURL (`curl_<errno>` / `transport_error`), `error.status` en HTTP no-2xx, `invalid_json_response` y `response_not_array`; ampliado además el tope de timeout de `countTokens` de `20 s` a `60 s` para evitar cortes `curl_28` al subir adjuntos base64 en paralelo.
+  - `app/Services/Audit/Pipeline/AuditTaskRunner.php`: propagado `$error->context()` de `GeminiOperationException` en `provider_context` de `Logger::warning` y del payload `dead_letter`.
+  - `tests/Services/Audit/GeminiGatewayTest.php`: añadidas aserciones para HTTP 400/429/503 con `detail`, timeout cURL (`curl_28`), descarte de `error.status` inseguro, JSON inválido/no-array y tope de `60 s` en `countInputTokens()`.
+- **Documentación y Skills sincronizadas**: `.agent/skills/audfact-audit-gemini/SKILL.md` y `plans/changelog.md`.
+
 ## [2026-12-02] — fix(audit): re-resolución fresca en SQL ante metadato físico obsoleto (`BLOB → Drive`) en `AttachmentDownloadService` (`clean-rebuild-policy`)
 
 - **Problema resuelto**: En lotes masivos con varias horas entre orquestación (`document_registered`) y descarga (`AttachmentDownloadWorker`), el ERP migraba adjuntos de `BLOB` a Google Drive (`AdjDisDocUrl` activa + `DATALENGTH(AdjDisDoc) = NULL`), haciendo que `AttachmentDownloadService::download()` fallara con `SOURCE_EMPTY` (`"BLOB vacío para adjunto"`) al confiar únicamente en `physical_attachment` del evento (`29` de `42` auditorías en `audit.dlq`).

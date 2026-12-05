@@ -149,7 +149,7 @@ no borrar ni duplicar mensajes para adelantar una auditoría.
 | `audit.persistence.priority` / `audit.persistence.batch` | `AuditPersistenceQueue` | `rules_evaluated` |
 | `audit.results.priority` / `audit.results.batch` | Persistence Worker / Consumer base | `audit_completed`, `audit_failed`, `batch_completed(_with_errors)` |
 | `audit.telemetry` | Workers de auditoría | Eventos live `started`, `completed`, `failed`, `rejected` por fase real del DAG |
-| `audit.dlq` | Cualquier worker | `dead_letter` (despliega payload original + etapa, attempts y last_error_*) |
+| `audit.dlq` | Cualquier worker | `dead_letter` (despliega payload original + etapa, attempts, `last_error_*` y `provider_context` seguro para `GeminiResponseException` / `GeminiOperationException`) |
 
 ## Variables de entorno relevantes
 
