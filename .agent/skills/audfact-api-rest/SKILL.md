@@ -182,6 +182,11 @@ como entero o string entero; rechaza booleanos/floats con 422. Ausencia/null
 preserva el plazo existente; una cabecera nueva conserva NULL. El formulario
 de creación que solo envía `systemPrompt` y `fields` sigue siendo válido.
 
+`GET /clients/{clientId}/audit-config` expone también `semanticProductRules` y
+`semanticPersonRules` (`?string`). En `POST`, ambos son opcionales (máx. 4000
+caracteres UTF-8 tras `trim`; `null`/vacío limpia a `NULL`; omitir la clave
+preserva el valor en `AudDisp`; tipos inválidos o >4000 chars devuelven HTTP 422).
+
 1. **No concatenar parámetros de ruta en SQL** — siempre parametrizar vía modelo.
 2. **No crear endpoints sin validación** — todo POST/PUT requiere `validate()`.
 3. **No devolver excepciones al cliente en prod** — `index.php` ya maneja esto globalmente.

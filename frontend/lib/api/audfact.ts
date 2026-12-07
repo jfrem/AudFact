@@ -201,6 +201,8 @@ export type AuditConfigPayload = {
   systemPrompt: string | null;
   factorConv?: boolean;
   diasVigencia?: number | null;
+  semanticProductRules?: string | null;
+  semanticPersonRules?: string | null;
   fields: Array<{
     docId: number;
     campoNombre: string;

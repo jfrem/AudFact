@@ -127,6 +127,10 @@ final class ExtractionPromptBuilder
                 $parts[] = "- {$name}";
             }
             $parts[] = 'En `items`, extrae solo articulos visibles que coincidan de forma exacta u homologa con esos candidatos.';
+            $semanticProductRules = trim((string) ($payload['semantic_product_rules'] ?? ''));
+            if ($semanticProductRules !== '') {
+                $parts[] = 'Criterio de homologación configurado para este cliente (incluye en `items` los artículos visibles que cumplan este criterio aunque difieran en otros atributos): ' . $semanticProductRules;
+            }
             $parts[] = 'Devuelve el nombre tal como aparece en el documento.';
             $parts[] = 'Transcribe cada articulo completo sin truncar al primer valor: si la fila aporta componentes, concentraciones o especificaciones tecnicas (talla, capacidad, calibre, dimensiones) en otra columna como Observaciones o Indicaciones/Recomendaciones, integralos en el nombre sin posologia, frecuencia ni cantidad total.';
         }

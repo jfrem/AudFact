@@ -372,4 +372,37 @@ final class ExtractionPromptBuilderTest extends TestCase
 
         $this->assertStringNotContainsString('unmatched_articles', $userPrompt);
     }
+
+    public function testBuildUserPromptIncludesClientSemanticProductRulesWhenArticleCandidatesExist(): void
+    {
+        $contract = [
+            'response_schema' => [
+                'type' => 'object',
+                'properties' => [
+                    'items' => ['type' => 'array'],
+                ],
+            ],
+            'field_groups' => [
+                'fields' => [],
+                'items' => ['NombreArticulo', 'CantidadEntregada'],
+            ],
+        ];
+
+        $payload = [
+            'semantic_product_rules' => 'Para pañales homologa solo por talla ignorando marca.',
+            'fields_config' => [
+                ['campoNombre' => 'NombreArticulo', 'tipoDato' => 'article_name'],
+            ],
+            'fuente_verdad' => [
+                'items' => [
+                    ['NombreArticulo' => 'PAÑAL TENA SLIP CLASICO TALLA L UNIDAD'],
+                ],
+            ],
+        ];
+
+        $userPrompt = $this->builder->buildUserPrompt('AUTORIZACIÓN', $payload, $contract);
+
+        $this->assertStringContainsString('Criterio de homologación configurado para este cliente', $userPrompt);
+        $this->assertStringContainsString('Para pañales homologa solo por talla ignorando marca.', $userPrompt);
+    }
 }

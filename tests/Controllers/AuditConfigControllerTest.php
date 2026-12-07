@@ -139,6 +139,44 @@ final class AuditConfigControllerTest extends TestCase
         yield 'array' => [[30]];
     }
 
+    public function testSavePassesOptionalSemanticRulesAndRejectsInvalidValues(): void
+    {
+        $this->modelMock->expects($this->once())
+            ->method('saveConfig')
+            ->with(
+                '1163',
+                [],
+                null,
+                false,
+                null,
+                [
+                    'semanticProductRules' => 'Para pañales exige solo talla.',
+                    'semanticPersonRules'  => null,
+                ]
+            )
+            ->willReturn(true);
+
+        $controller = $this->controllerWithBody([
+            'semanticProductRules' => '  Para pañales exige solo talla.  ',
+            'semanticPersonRules'  => '   ',
+        ]);
+
+        $response = self::captureResponse(fn() => $controller->save('1163'));
+        $this->assertSame(200, $response->getCode());
+        $this->assertTrue($response->getData()['success']);
+
+        // Tipo inválido y longitud > 4000 caracteres -> HTTP 422 sin llamar a saveConfig
+        $nonString = $this->controllerWithBody(['semanticProductRules' => ['invalid']]);
+        $errType = self::captureResponse(fn() => $nonString->save('1163'));
+        $this->assertSame(422, $errType->getCode());
+        $this->assertStringContainsString('semanticProductRules', $errType->getData()['message']);
+
+        $oversized = $this->controllerWithBody(['semanticPersonRules' => str_repeat('a', 4001)]);
+        $errLen = self::captureResponse(fn() => $oversized->save('1163'));
+        $this->assertSame(422, $errLen->getCode());
+        $this->assertStringContainsString('4000', $errLen->getData()['message']);
+    }
+
     private function controllerWithBody(array $validityPayload): AuditConfigController
     {
         $body = $validityPayload + ['systemPrompt' => null, 'fields' => []];

@@ -147,6 +147,61 @@ final class SemanticBatchContractTest extends TestCase
         self::assertSame(['pair_id', 'is_match', 'reasoning'], array_keys($schemaProperties));
     }
 
+    public function testClientSemanticRulesOverrideBasePromptAndChangePromptHash(): void
+    {
+        // Arrange:
+        $diaperRule = 'En pañales, homologa únicamente por producto y talla ignorando marca comercial.';
+        $gateway = new RecordingSemanticBatchGateway();
+        $batch = [[
+            'pair_id'  => hash('sha256', 'diaper-pair'),
+            'purpose'  => SemanticMatchPurpose::PRODUCT->value,
+            'expected' => 'PAÑAL TENA SLIP CLASICO TALLA L UNIDAD',
+            'actual'   => 'PAÑAL ADULTO CONTENT MEDICAL L (UNIDAD)',
+            'context'  => ['document_context' => '', 'semantic_rules' => $diaperRule],
+        ]];
+
+        // Act:
+        (new SemanticBatchContract())->body($gateway, $batch);
+        $baseHash = SemanticBatchContract::promptHash(SemanticMatchPurpose::PRODUCT);
+        $customHash = SemanticBatchContract::promptHash(SemanticMatchPurpose::PRODUCT, $diaperRule);
+
+        // Assert:
+        self::assertSame($baseHash, SemanticBatchContract::promptHash(SemanticMatchPurpose::PRODUCT, '   '));
+        self::assertNotSame($baseHash, $customHash);
+        self::assertStringContainsString($diaperRule, $gateway->system);
+        self::assertStringContainsString('prevalecen sobre cualquier restricción contraria anterior', $gateway->system);
+        self::assertStringEndsWith(SemanticBatchContract::CONCISE_REASONING_DIRECTIVE, $gateway->system);
+    }
+
+    public function testBatchRejectsMixedClientSemanticRules(): void
+    {
+        // Arrange:
+        $gateway = new RecordingSemanticBatchGateway();
+        $batch = [
+            [
+                'pair_id'  => hash('sha256', 'pair-a'),
+                'purpose'  => SemanticMatchPurpose::PRODUCT->value,
+                'expected' => 'A',
+                'actual'   => 'B',
+                'context'  => ['document_context' => '', 'semantic_rules' => 'Regla cliente A'],
+            ],
+            [
+                'pair_id'  => hash('sha256', 'pair-b'),
+                'purpose'  => SemanticMatchPurpose::PRODUCT->value,
+                'expected' => 'C',
+                'actual'   => 'D',
+                'context'  => ['document_context' => '', 'semantic_rules' => 'Regla cliente B'],
+            ],
+        ];
+
+        // Assert:
+        $this->expectException(\InvalidArgumentException::class);
+        $this->expectExceptionMessage('semantic_batch_rules_mixed');
+
+        // Act:
+        (new SemanticBatchContract())->body($gateway, $batch);
+    }
+
     protected function tearDown(): void
     {
         foreach ($this->savedEnv as $key => $value) {

@@ -18,6 +18,9 @@ class AuditConfigController extends Controller
     /** Severidades válidas para campos auditables */
     private const VALID_SEVERITIES = ['ALTA', 'MEDIA', 'BAJA'];
 
+    /** Límite de caracteres por campo de regla semántica configurable por cliente */
+    private const MAX_SEMANTIC_RULE_LENGTH = 4000;
+
     public function __construct()
     {
         $this->model = new AuditConfigModel();
@@ -131,14 +134,46 @@ class AuditConfigController extends Controller
             $diasVigencia = $validatedDays;
         }
 
+        $semanticRules = [];
+        foreach (['semanticProductRules', 'semanticPersonRules'] as $key) {
+            if (array_key_exists($key, $body)) {
+                $semanticRules[$key] = $this->validateSemanticRule($body[$key], $key);
+            }
+        }
+
         $sanitizedFields = $this->sanitizeFields($body['fields']);
 
-        $this->model->saveConfig($clientId, $sanitizedFields, $systemPrompt, $factorConv, $diasVigencia);
+        if ($semanticRules !== []) {
+            $this->model->saveConfig($clientId, $sanitizedFields, $systemPrompt, $factorConv, $diasVigencia, $semanticRules);
+        } else {
+            $this->model->saveConfig($clientId, $sanitizedFields, $systemPrompt, $factorConv, $diasVigencia);
+        }
 
         Response::success(
             ['fieldCount' => count($sanitizedFields)],
             'Configuración de auditoría guardada correctamente'
         );
+    }
+
+    private function validateSemanticRule(mixed $raw, string $key): ?string
+    {
+        if ($raw !== null && !is_string($raw)) {
+            Response::error("El campo \"{$key}\" debe ser null o un string.", 422);
+        }
+
+        $trimmed = is_string($raw) ? trim($raw) : '';
+        if ($trimmed === '') {
+            return null;
+        }
+
+        if (mb_strlen($trimmed, 'UTF-8') > self::MAX_SEMANTIC_RULE_LENGTH) {
+            Response::error(
+                sprintf('El campo "%s" excede el máximo de %d caracteres.', $key, self::MAX_SEMANTIC_RULE_LENGTH),
+                422
+            );
+        }
+
+        return $trimmed;
     }
 
     // -------------------------------------------------------------------------

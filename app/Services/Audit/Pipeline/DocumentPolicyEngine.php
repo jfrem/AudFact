@@ -10,6 +10,7 @@ use App\Services\Audit\AuditFindingResult;
 use App\Services\Audit\AuditFindingRules;
 use App\Services\Audit\AuditSeverity;
 use App\Services\Audit\DocumentQuality;
+use App\Services\Audit\SemanticBatchContract;
 use App\Services\Audit\SemanticMatchResolver;
 use App\Services\Audit\SemanticCandidateCollector;
 use App\Services\Audit\ResolvedSemanticResolver;
@@ -194,8 +195,10 @@ class DocumentPolicyEngine
             'document_type'   => $documentType,
             'fac_nit_sec'     => $documentState['fac_nit_sec'] ?? null,
             'fuente_verdad'   => $documentState['fuente_verdad'] ?? null,
-            'usa_factor_conv' => (bool) ($documentState['factor_conv'] ?? false),
-            'fields_config'   => $documentState['fields_config'] ?? [],
+            'usa_factor_conv'        => (bool) ($documentState['factor_conv'] ?? false),
+            'fields_config'          => $documentState['fields_config'] ?? [],
+            'semantic_product_rules' => SemanticBatchContract::normalizeClientRules($documentState['semantic_product_rules'] ?? null),
+            'semantic_person_rules'  => SemanticBatchContract::normalizeClientRules($documentState['semantic_person_rules'] ?? null),
         ];
     }
 
@@ -855,6 +858,7 @@ class DocumentPolicyEngine
                         'tipoDato' => AuditFieldValueType::ARTICLE_NAME->value,
                         'call_purpose' => SemanticMatchPurpose::PRODUCT->value,
                         'document_context' => '',
+                        'semantic_rules' => $this->resolveSemanticRulesForPurpose($context, SemanticMatchPurpose::PRODUCT->value),
                     ]));
                     if (is_array($judgeResult['gemini_metrics'] ?? null)) {
                         $this->semanticMetrics[] = $judgeResult['gemini_metrics'];
@@ -1092,6 +1096,7 @@ class DocumentPolicyEngine
                 'tipoDato' => $valueType->value,
                 'call_purpose' => $callPurpose,
                 'document_context' => $docContextStr,
+                'semantic_rules' => $this->resolveSemanticRulesForPurpose($context, $callPurpose),
             ]));
             if (is_array($judgeResult['gemini_metrics'] ?? null)) {
                 $this->semanticMetrics[] = $judgeResult['gemini_metrics'];
@@ -1511,5 +1516,14 @@ class DocumentPolicyEngine
                 $documentType
             ),
         ];
+    }
+
+    private function resolveSemanticRulesForPurpose(array $context, string $callPurpose): ?string
+    {
+        $key = $callPurpose === SemanticMatchPurpose::PERSON->value
+            ? 'semantic_person_rules'
+            : 'semantic_product_rules';
+
+        return SemanticBatchContract::normalizeClientRules($context[$key] ?? null);
     }
 }

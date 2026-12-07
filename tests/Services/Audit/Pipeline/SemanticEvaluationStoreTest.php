@@ -160,6 +160,31 @@ final class SemanticEvaluationStoreTest extends TestCase
         self::assertSame($direct['document_decision'], $resumed['document_decision']);
     }
 
+    public function testClientSemanticRulesIsolateCacheKeysAndBatchWaves(): void
+    {
+        // Arrange:
+        $collector = new SemanticCandidateCollector();
+        $collector->evaluate('PAÑAL TENA L', 'PAÑAL CONTENT L', ['semantic_row_index' => 0]);
+        $collector->evaluate('PAÑAL TENA L', 'PAÑAL CONTENT L', [
+            'semantic_row_index' => 1,
+            'semantic_rules'     => 'Para pañales exige solo talla.',
+        ]);
+        $store = new SemanticEvaluationStore($this->createStub(RedisClient::class));
+
+        // Act:
+        $plan = $store->buildPlan($this->snapshot(), $collector->candidates());
+        $waves = SemanticEvaluationStore::waves($plan);
+        $pairs = array_values($plan['pairs']);
+
+        // Assert:
+        self::assertCount(2, $pairs);
+        self::assertCount(2, $waves, 'Pares con distintas reglas semánticas no pueden compartir lote');
+        self::assertNotSame(
+            SemanticEvaluationStore::cacheKey($plan, $pairs[0]),
+            SemanticEvaluationStore::cacheKey($plan, $pairs[1])
+        );
+    }
+
     private function snapshot(): array
     {
         $event = AuditEvent::create(AuditEvent::TYPE_DOCUMENT_NORMALIZED,

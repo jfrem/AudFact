@@ -633,6 +633,8 @@ Respuesta:
     "systemPrompt": "...",
     "factorConv": false,
     "diasVigencia": 30,
+    "semanticProductRules": null,
+    "semanticPersonRules": null,
     "documents": {
       "DISPENSA": {
         "docId": 1,
@@ -685,12 +687,16 @@ rango producen HTTP 422 antes de consultar el catálogo o guardar. Omitirlo o
 enviar `null` conserva el valor existente; al crear una cabecera guarda `NULL`.
 `null` no es una orden para borrar un plazo ya configurado.
 
+`semanticProductRules` y `semanticPersonRules` son opcionales (`string | null`, máx. `4000` caracteres): omitir cualquiera de las claves preserva el valor persistido en `AudDisp`, mientras enviar `null` o string vacío lo limpia a `NULL` (cualquier otro tipo o longitud > `4000` devuelve HTTP `422`). `semanticProductRules` se aplica tanto al juez semántico de artículos como a la extracción de `items` cuando hay candidatos.
+
 Body:
 ```json
 {
   "systemPrompt": "...",
   "factorConv": false,
   "diasVigencia": 30,
+  "semanticProductRules": "Para pañales, homologa únicamente por producto y talla ignorando marca comercial.",
+  "semanticPersonRules": null,
   "fields": [
     {
       "docId": 1,

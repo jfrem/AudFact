@@ -227,6 +227,8 @@ requiere DDL ni migración de esquema.
 | `FacNitSec` | int/varchar | Identificador del cliente/NIT |
 | `SystemPrompt` | text/varchar | Prompt base de extracción/evaluación por cliente |
 | `DiasVigencia` | int nullable | Plazo del cliente; `NULL` conserva el origen del fallback global de 60 días |
+| `SemanticProductRules` | nvarchar(max) nullable | Reglas/excepciones semánticas por cliente para homologación de productos (`NULL` = solo base global) |
+| `SemanticPersonRules` | nvarchar(max) nullable | Reglas/excepciones semánticas por cliente para identidad de personas (`NULL` = solo base global) |
 | `Activo` | bit/int | Indica si la configuración está activa |
 | `FecCre` | datetime | Fecha de creación |
 | `FecMod` | datetime | Fecha de modificación |
@@ -240,6 +242,8 @@ el `DEFAULT 60` de SQL no se aplica a un NULL explícito. La migración
 si falta y no modifica valores históricos. Verificar/aplicar el esquema antes
 de desplegar el código que consulta la columna. Rollback: volver a la imagen
 anterior conservando columna y datos.
+
+La migración `database/migrations/006_add_semantic_rules_to_AudDisp.sql` agrega de forma idempotente `SemanticProductRules` y `SemanticPersonRules` (`NVARCHAR(MAX) NULL`). En `AuditConfigModel::saveConfig(..., array $semanticRules = [])`, solo las claves presentes (`semanticProductRules`, `semanticPersonRules`) se actualizan (incluyendo `null`/vacío → `NULL`); las omitidas preservan su valor previo en `MERGE`.
 
 ---
 

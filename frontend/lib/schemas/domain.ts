@@ -169,6 +169,8 @@ export const AuditConfigSchema = z.object({
   systemPrompt: z.string().nullable(),
   factorConv: z.boolean().optional().default(false),
   diasVigencia: z.number().int().min(1).max(365).nullable().optional().default(null),
+  semanticProductRules: z.string().nullable().optional().default(null),
+  semanticPersonRules: z.string().nullable().optional().default(null),
   documents: z.record(z.string(), AuditConfigDocumentSchema),
 });
 
