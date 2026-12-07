@@ -1,5 +1,16 @@
 # Changelog AudFact
 
+## [2026-12-07] — feat(audit): reglas semánticas configurables por cliente en BD, extracción y UI Next.js (`SDD-SEMANTIC-CLIENT-RULES-001`)
+
+- **Problema resuelto**: Las instrucciones del juez semántico (`SemanticBatchContract::PRODUCT_PROMPT` y `PERSON_PROMPT`) estaban fijas como constantes PHP, impidiendo configurar excepciones por cliente (p. ej. homologar pañales únicamente por talla sin rechazar por marca comercial como en `V13260601209`, donde además `ExtractionPromptBuilder` enviaba el artículo a `unmatched_articles` provocando `ITEM_SEGMENTATION_INCOMPLETE` en `CantidadEntregada`).
+- **Cambios**:
+  - **Spec SDD y BD**: creada `plans/sdd-reglas-semanticas-por-cliente.md` y migración idempotente `database/migrations/006_add_semantic_rules_to_AudDisp.sql` agregando `SemanticProductRules` y `SemanticPersonRules` (`NVARCHAR(MAX) NULL`) en `Discolnet.dbo.AudDisp`.
+  - **Modelo y API REST**: actualizados `AuditConfigModel` y `AuditConfigController` para exponer ambos campos en `GET /clients/{clientId}/audit-config` y aceptarlos opcionalmente en `POST` (`string|null`, máx. `4000` caracteres, preservación en BD cuando la clave se omite y borrado explícito con `null`/vacío).
+  - **Pipeline IA + aislamiento Redis**: actualizados `DocumentAuditOrchestrator`, `ExtractionPromptBuilder` (sincronización de `semantic_product_rules` cuando hay candidatos de artículo), `DocumentPolicyEngine`, `SemanticCandidateCollector`, `SemanticBatchContract` (`systemInstruction($purpose, $clientRules)`, `promptHash($purpose, $clientRules)` y rechazo `semantic_batch_rules_mixed`) y `SemanticEvaluationStore` (caché Redis y agrupación de `waves()` aisladas por `semantic_rules`).
+  - **Frontend Next.js**: actualizados `frontend/lib/schemas/domain.ts`, `frontend/lib/api/audfact.ts` y `frontend/components/audit/audit-config-editor.tsx` con la sección unificada **"Directivas IA por Cliente"** (`System Prompt` + reglas semánticas de Producto y Persona).
+  - **Tests**: añadidas pruebas en `AuditConfigModelTest`, `AuditConfigControllerTest`, `SemanticBatchContractTest`, `SemanticEvaluationStoreTest`, `ExtractionPromptBuilderTest`, `DocumentPolicyEngineTest` y `DocumentAuditOrchestratorTest`.
+- **Documentación y Skills sincronizadas**: `plans/sdd-reglas-semanticas-por-cliente.md`, `plans/database-schema.md`, `plans/api-endpoints.md`, `.agent/skills/audfact-audit-gemini/SKILL.md`, `.agent/skills/audfact-sqlsrv-models/SKILL.md`, `.agent/skills/audfact-api-rest/SKILL.md` y `plans/changelog.md`.
+
 ## [2026-12-03] — feat(audit): enriquecer observabilidad segura de `GeminiOperationException` en logs y DLQ
 
 - **Problema resuelto**: Ante fallos transitorios o de red en `GeminiGateway::executeSingleOperation()` (`gemini_operation_failed`), `AuditTaskRunner` y `dead_letter` registraban `provider_context: null`, impidiendo distinguir desde los logs o `audit.dlq` si el origen fue HTTP `429`/`503`/`500` de Gemini (`UNAVAILABLE`, `RESOURCE_EXHAUSTED`), JSON inválido o un timeout/corte cURL (`curl_28`, etc.).

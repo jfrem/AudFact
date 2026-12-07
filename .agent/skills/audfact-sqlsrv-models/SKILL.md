@@ -68,6 +68,14 @@ En INSERT, `:dvI = NULL` no activa el DEFAULT SQL. El fallback de 60 días vive
 en `DeliveryValidityEvaluator`. La migración 004 solo agrega la columna ausente;
 verificarla antes del despliegue. No elimina ni actualiza datos históricos.
 
+### Reglas semánticas por cliente (`AudDisp.SemanticProductRules`, `AudDisp.SemanticPersonRules`)
+
+Migración `database/migrations/006_add_semantic_rules_to_AudDisp.sql` agrega ambas
+columnas `NVARCHAR(MAX) NULL` (`NULL` = usar solo la base global). `AuditConfigModel::getConfig()`
+devuelve `semanticProductRules` y `semanticPersonRules` (`?string`); `saveConfig()` recibe el sexto
+parámetro opcional `array $semanticRules = []` (claves presentes reemplazan o limpian a `NULL`;
+claves omitidas preservan el valor previo en el `MERGE`).
+
 
 | Método | Descripción |
 |---|---|

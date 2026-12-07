@@ -177,6 +177,43 @@ final class AuditConfigModelTest extends TestCase
         yield 'null preserves existing value' => [null, PDO::PARAM_NULL];
     }
 
+    public function testGetAndSaveConfigMapSemanticRulesAndPreserveWhenOmitted(): void
+    {
+        $pdo = new AuditConfigFakePdo();
+        $pdo->headerRow = [
+            'FacNitSec' => '1163',
+            'SystemPrompt' => null,
+            'Activo' => 1,
+            'FactorConv' => 0,
+            'DiasVigencia' => null,
+            'SemanticProductRules' => '  En pañales ignora marca  ',
+            'SemanticPersonRules' => '   ',
+        ];
+        $pdo->fieldRows = [];
+
+        $model = $this->makeModel($pdo);
+        $loaded = $model->getConfig('1163');
+
+        $this->assertSame('En pañales ignora marca', $loaded['semanticProductRules']);
+        $this->assertNull($loaded['semanticPersonRules']);
+
+        $model->saveConfig('1163', [], null, false, null, ['semanticProductRules' => 'Solo talla en pañales']);
+        $mergeStmt = null;
+        foreach ($pdo->statements as $stmt) {
+            if (str_contains($stmt->sql, 'MERGE Discolnet.dbo.AudDisp')) {
+                $mergeStmt = $stmt;
+            }
+        }
+
+        $this->assertNotNull($mergeStmt);
+        $this->assertSame(1, $mergeStmt->boundValues[':updProdU']);
+        $this->assertSame('Solo talla en pañales', $mergeStmt->boundValues[':semProdU']);
+        $this->assertSame(PDO::PARAM_STR, $mergeStmt->boundTypes[':semProdU']);
+        $this->assertSame(0, $mergeStmt->boundValues[':updPersU']);
+        $this->assertNull($mergeStmt->boundValues[':semPersU']);
+        $this->assertSame(PDO::PARAM_NULL, $mergeStmt->boundTypes[':semPersU']);
+    }
+
     private function makeModel(AuditConfigFakePdo $pdo): AuditConfigModel
     {
         $executor = new SqlServerConnectionExecutor(

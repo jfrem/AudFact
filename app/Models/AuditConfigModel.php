@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Models;
 
+use App\Services\Audit\SemanticBatchContract;
 use Core\Logger;
 use PDO;
 
@@ -109,12 +110,14 @@ class AuditConfigModel extends Model
         }
 
         return [
-            'nitSec'       => $nitSec,
-            'activo'       => (bool) $header['Activo'],
-            'systemPrompt' => $header['SystemPrompt'],
-            'factorConv'   => (bool) ($header['FactorConv'] ?? false),
-            'diasVigencia' => isset($header['DiasVigencia']) ? (int) $header['DiasVigencia'] : null,
-            'documents'    => empty($documents) ? new \stdClass() : $documents,
+            'nitSec'               => $nitSec,
+            'activo'               => (bool) $header['Activo'],
+            'systemPrompt'         => $header['SystemPrompt'],
+            'factorConv'           => (bool) ($header['FactorConv'] ?? false),
+            'diasVigencia'         => isset($header['DiasVigencia']) ? (int) $header['DiasVigencia'] : null,
+            'semanticProductRules' => SemanticBatchContract::normalizeClientRules($header['SemanticProductRules'] ?? null),
+            'semanticPersonRules'  => SemanticBatchContract::normalizeClientRules($header['SemanticPersonRules'] ?? null),
+            'documents'            => empty($documents) ? new \stdClass() : $documents,
         ];
     }
 
@@ -124,7 +127,8 @@ class AuditConfigModel extends Model
     public function getHeader(string $nitSec): ?array
     {
         $sql = "
-            SELECT FacNitSec, SystemPrompt, Activo, FecCre, FecMod, FactorConv, DiasVigencia
+            SELECT FacNitSec, SystemPrompt, Activo, FecCre, FecMod, FactorConv, DiasVigencia,
+                   SemanticProductRules, SemanticPersonRules
             FROM Discolnet.dbo.AudDisp WITH (NOLOCK)
             WHERE FacNitSec = :nitSec
         ";
@@ -158,26 +162,29 @@ class AuditConfigModel extends Model
      *                                    'orden'=>1,'description'=>null,
      *                                    'severity'=>null], ...]
      * @param string|null $systemPrompt Prompt personalizado (opcional)
-     * @param bool        $factorConv   Flag factor de conversión
-     * @param int|null    $diasVigencia Días configurados; null conserva el valor existente.
+     * @param bool                   $factorConv    Flag factor de conversión
+     * @param int|null               $diasVigencia  Días configurados; null conserva el valor existente.
+     * @param array<string,?string>  $semanticRules Overrides opcionales (`semanticProductRules`, `semanticPersonRules`).
      */
     public function saveConfig(
         string $nitSec,
         array $fields,
         ?string $systemPrompt = null,
         bool $factorConv = false,
-        ?int $diasVigencia = null
+        ?int $diasVigencia = null,
+        array $semanticRules = []
     ): bool {
         return $this->nonReplayableWrite(function (PDO $db) use (
             $nitSec,
             $fields,
             $systemPrompt,
             $factorConv,
-            $diasVigencia
+            $diasVigencia,
+            $semanticRules
         ): bool {
             try {
                 $db->beginTransaction();
-                $this->upsertHeader($db, $nitSec, $systemPrompt, $factorConv, $diasVigencia);
+                $this->upsertHeader($db, $nitSec, $systemPrompt, $factorConv, $diasVigencia, $semanticRules);
                 $this->replaceFields($db, $nitSec, $fields);
                 $db->commit();
             } catch (\Throwable $error) {
@@ -222,7 +229,8 @@ class AuditConfigModel extends Model
         string $nitSec,
         ?string $systemPrompt,
         bool $factorConv = false,
-        ?int $diasVigencia = null
+        ?int $diasVigencia = null,
+        array $semanticRules = []
     ): void {
         $sql = "
             MERGE Discolnet.dbo.AudDisp AS target
@@ -231,12 +239,14 @@ class AuditConfigModel extends Model
             WHEN MATCHED THEN
                 UPDATE SET
                     SystemPrompt = :promptU,
-                    FactorConv   = :fcU,
+                    FactorConv = :fcU,
                     DiasVigencia = ISNULL(:dvU, target.DiasVigencia),
-                    FecMod       = GETDATE()
+                    SemanticProductRules = CASE WHEN :updProdU = 1 THEN :semProdU ELSE target.SemanticProductRules END,
+                    SemanticPersonRules = CASE WHEN :updPersU = 1 THEN :semPersU ELSE target.SemanticPersonRules END,
+                    FecMod = GETDATE()
             WHEN NOT MATCHED THEN
-                INSERT (FacNitSec, SystemPrompt, Activo, FactorConv, DiasVigencia, FecCre, FecMod)
-                VALUES (:nitSecI, :promptI, 1, :fcI, :dvI, GETDATE(), GETDATE());";
+                INSERT (FacNitSec, SystemPrompt, Activo, FactorConv, DiasVigencia, SemanticProductRules, SemanticPersonRules, FecCre, FecMod)
+                VALUES (:nitSecI, :promptI, 1, :fcI, :dvI, :semProdI, :semPersI, GETDATE(), GETDATE());";
 
         $stmt = $db->prepare($sql);
         $stmt->bindValue(':nitSec', $nitSec, PDO::PARAM_STR);
@@ -258,6 +268,18 @@ class AuditConfigModel extends Model
         $validityType = $diasVigencia === null ? PDO::PARAM_NULL : PDO::PARAM_INT;
         $stmt->bindValue(':dvU', $diasVigencia, $validityType);
         $stmt->bindValue(':dvI', $diasVigencia, $validityType);
+
+        foreach ([
+            ['semanticProductRules', ':updProdU', ':semProdU', ':semProdI'],
+            ['semanticPersonRules',  ':updPersU', ':semPersU', ':semPersI'],
+        ] as [$key, $updParam, $updValParam, $insValParam]) {
+            $present = array_key_exists($key, $semanticRules);
+            $value = $present ? SemanticBatchContract::normalizeClientRules($semanticRules[$key]) : null;
+            $type = $value === null ? PDO::PARAM_NULL : PDO::PARAM_STR;
+            $stmt->bindValue($updParam, $present ? 1 : 0, PDO::PARAM_INT);
+            $stmt->bindValue($updValParam, $value, $type);
+            $stmt->bindValue($insValParam, $value, $type);
+        }
 
         try {
             $stmt->execute();

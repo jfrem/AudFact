@@ -80,6 +80,7 @@ final class SemanticEvaluationStore
 
         foreach ($candidates as $candidate) {
             $purpose = SemanticMatchPurpose::from($candidate['purpose']);
+            $clientRules = SemanticBatchContract::normalizeClientRules($candidate['context']['semantic_rules'] ?? null);
             $schemaHash = hash('sha256', self::canonical(SemanticBatchContract::schema($purpose)));
             $cacheHash = hash('sha256', self::canonical([
                 $candidate['expected'],
@@ -87,7 +88,7 @@ final class SemanticEvaluationStore
                 $candidate['context'],
                 $purpose->value,
                 $snapshot['versions'],
-                SemanticBatchContract::promptHash($purpose),
+                SemanticBatchContract::promptHash($purpose, $clientRules),
                 $schemaHash,
             ]));
             $candidate['cache_hash'] = $cacheHash;
@@ -174,7 +175,10 @@ final class SemanticEvaluationStore
                 if (($pair['state'] ?? '') === 'resolved') {
                     continue;
                 }
-                $key = $pair['purpose'] . ':' . hash('sha256', (string) ($pair['context']['document_context'] ?? ''));
+                $rules = SemanticBatchContract::normalizeClientRules($pair['context']['semantic_rules'] ?? null);
+                $key = $pair['purpose'] . ':'
+                    . hash('sha256', (string) ($pair['context']['document_context'] ?? ''))
+                    . ($rules === null ? '' : ':' . hash('sha256', $rules));
                 $groups[$key][$pair['pair_id']] = $pair;
             }
         }

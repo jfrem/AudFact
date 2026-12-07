@@ -3401,5 +3401,64 @@ final class DocumentPolicyEngineTest extends TestCase
         self::assertSame('COINCIDE', $customByField['CantidadEntregada']['resultado']);
         self::assertSame('10', $customByField['CantidadEntregada']['valorDocumento']);
     }
+
+    public function testPolicyPropagatesClientSemanticRulesForProductAndPerson(): void
+    {
+        $captured = [];
+        $fakeJudge = new class($captured) implements SemanticMatchResolver {
+            public function __construct(private array &$captured)
+            {
+            }
+
+            public function evaluate(string $expected, string $actual, array $context = []): array
+            {
+                $this->captured[(string) ($context['field'] ?? '')] = $context;
+                return ['is_match' => true, 'reasoning' => 'Coincide por regla configurada del cliente.'];
+            }
+        };
+
+        $engine = new DocumentPolicyEngine($fakeJudge);
+        $state = self::baseState(
+            'AUTORIZACIÓN',
+            [
+                self::field('NombrePaciente', 'S', 'alta', 'person_name'),
+                self::field('NombreArticulo', 'S', 'alta', 'article_name'),
+            ],
+            [
+                'header' => ['NombrePaciente' => 'NIETO RODRIGUEZ JOSE ERNESTO'],
+                'items'  => [['NombreArticulo' => 'PAÑAL TENA SLIP CLASICO TALLA L UNIDAD']],
+            ]
+        );
+        $state['semantic_product_rules'] = 'En pañales exige solo talla, ignora marca.';
+        $state['semantic_person_rules']  = 'Acepta errores tipográficos leves de transcripción.';
+
+        $payload = self::payload(
+            'AUTORIZACIÓN',
+            ['NombrePaciente' => 'JOSE E. NIETO RODRIGREZ'],
+            [['NombreArticulo' => 'PAÑAL ADULTO CONTENT MEDICAL L (UNIDAD)']]
+        );
+
+        $result = $engine->evaluate($state, $payload, 'V13260601209');
+
+        self::assertTrue($result['document_decision']['approved']);
+        self::assertSame(
+            'En pañales exige solo talla, ignora marca.',
+            $captured['NombreArticulo']['semantic_rules'] ?? null
+        );
+        self::assertSame(
+            'Acepta errores tipográficos leves de transcripción.',
+            $captured['NombrePaciente']['semantic_rules'] ?? null
+        );
+
+        // Planificación y reanudación preservan exactamente el pair_id con reglas de cliente.
+        $planning = $engine->plan($state, $payload, 'V13260601209');
+        self::assertTrue($planning['requires_semantics']);
+        $resolved = [];
+        foreach ($planning['candidates'] as $pair) {
+            $resolved[$pair['pair_id']] = ['is_match' => true, 'reasoning' => 'Coincide por regla configurada del cliente.'];
+        }
+        $resumed = $engine->evaluateResolved(['document_state' => $state, 'normalized_payload' => $payload, 'fac_nro' => 'V13260601209'], $resolved);
+        self::assertTrue($resumed['document_decision']['approved']);
+    }
 }
 

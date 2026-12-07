@@ -79,6 +79,7 @@ type DocState = {
 
 const DEFAULT_VALIDITY_DAYS = 60;
 const VALIDITY_DAY_OPTIONS = [30, 60, 90, 120, 180, 365];
+const MAX_SEMANTIC_RULE_LENGTH = 4000;
 
 // ─── Directivas sugeridas de tipología documental ───────────────────────────
 
@@ -173,6 +174,12 @@ export function AuditConfigEditor({
   const [systemPrompt, setSystemPrompt] = React.useState(
     config.systemPrompt ?? "",
   );
+  const [semanticProductRules, setSemanticProductRules] = React.useState(
+    config.semanticProductRules ?? "",
+  );
+  const [semanticPersonRules, setSemanticPersonRules] = React.useState(
+    config.semanticPersonRules ?? "",
+  );
   const [factorConv, setFactorConv] = React.useState(
     config.factorConv ?? false,
   );
@@ -255,6 +262,8 @@ export function AuditConfigEditor({
     );
     setDocs(docEntries);
     setSystemPrompt(config.systemPrompt ?? "");
+    setSemanticProductRules(config.semanticProductRules ?? "");
+    setSemanticPersonRules(config.semanticPersonRules ?? "");
     setFactorConv(config.factorConv ?? false);
     setDiasVigencia(config.diasVigencia);
     setActiveTab((current) => {
@@ -445,6 +454,8 @@ export function AuditConfigEditor({
 
     return {
       systemPrompt: systemPrompt.trim() || null,
+      semanticProductRules: semanticProductRules.trim() || null,
+      semanticPersonRules: semanticPersonRules.trim() || null,
       factorConv,
       diasVigencia,
       fields,
@@ -542,7 +553,16 @@ export function AuditConfigEditor({
       </div>
 
       {/* ── Document Tabs ───────────────────────────────────────────── */}
-      <div className="grid grid-cols-1 overflow-hidden rounded-lg border border-border lg:grid-cols-3">
+      <div
+        className={cn(
+          "grid grid-cols-1 overflow-hidden rounded-lg border border-border",
+          docs.length === 4
+            ? "lg:grid-cols-4"
+            : docs.length === 2
+              ? "lg:grid-cols-2"
+              : "lg:grid-cols-3",
+        )}
+      >
         {docs.map((doc) => {
           const Icon = docIcons[doc.docName] ?? FileText;
           const isActive = activeTab === doc.docName;
@@ -588,7 +608,7 @@ export function AuditConfigEditor({
                 >
                   {doc.docName}
                 </p>
-                <div className="mt-1 flex items-center gap-2 text-[11px] text-slate-600">
+                <div className="mt-1 flex items-center gap-2 text-[11px] text-muted-foreground">
                   <span>{docTotal} campos activos</span>
                   {doc.tipoDocDirective?.trim() && (
                     <>
@@ -788,14 +808,14 @@ export function AuditConfigEditor({
       {/* ── Política Global de Liquidación & Tolerancia ──────────── */}
       <section className="space-y-3">
         <div className="flex items-center gap-2 px-1">
-          <Settings2 className="h-4 w-4 text-slate-400" />
-          <span className="text-[11px] font-bold uppercase tracking-widest text-slate-400">
+          <Settings2 className="h-4 w-4 text-muted-foreground" />
+          <span className="text-[11px] font-semibold uppercase tracking-[0.22em] text-muted-foreground">
             Política de Tolerancia de Liquidación
           </span>
         </div>
 
         {/* Card: Tolerancia por Factor de Conversión */}
-        <div className="flex flex-col justify-between rounded-lg border border-border bg-card p-5 transition-colors duration-150 hover:border-slate-700/60">
+        <div className="flex flex-col justify-between rounded-lg border border-border bg-card p-5 transition-colors duration-150 hover:border-border/80">
           <div className="space-y-3">
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-2.5">
@@ -804,7 +824,7 @@ export function AuditConfigEditor({
                     "flex h-8 w-8 items-center justify-center rounded-md border transition-colors",
                     factorConv
                       ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-400"
-                      : "border-slate-700/40 bg-slate-800/60 text-slate-400",
+                      : "border-border bg-muted text-muted-foreground",
                   )}
                 >
                   <Scale className="h-4 w-4" />
@@ -823,24 +843,24 @@ export function AuditConfigEditor({
                   "rounded-full border px-2.5 py-0.5 font-mono text-[11px] font-semibold transition-colors",
                   factorConv
                     ? "border-emerald-500/25 bg-emerald-500/10 text-emerald-300"
-                    : "border-slate-700/40 bg-slate-800/60 text-slate-400",
+                    : "border-border bg-muted text-muted-foreground",
                 )}
               >
                 {factorConv ? "Tolerancia Activa" : "Entrega Exacta"}
               </span>
             </div>
 
-            <p className="text-xs leading-relaxed text-slate-400">
+            <p className="text-xs leading-relaxed text-muted-foreground">
               Audita entregas con diferencias toleradas por presentación comercial no fraccionable (blíster, frasco o caja cerrada). Desactívelo si la aseguradora liquida con precisión posológica estricta.
             </p>
           </div>
 
           <div className="mt-4 flex items-center justify-between border-t border-border/80 pt-3">
-            <span className="text-[11px] text-slate-500">
+            <span className="text-[11px] text-muted-foreground">
               Estado de la regla:
             </span>
             <div className="flex items-center gap-3">
-              <span className="text-xs text-muted-foreground font-mono">
+              <span className="font-mono text-xs text-muted-foreground">
                 {factorConv ? "Habilitado" : "Deshabilitado"}
               </span>
               <Switch
@@ -853,48 +873,119 @@ export function AuditConfigEditor({
         </div>
       </section>
 
-      {/* ── System Prompt ────────────────────────────────────────────── */}
-      <section className="rounded-lg border border-border bg-card p-5 sm:p-6">
-        <div className="mb-3 flex items-center gap-2">
-          <Sparkles className="h-4 w-4 text-amber-400" />
-          <span className="text-[11px] font-bold uppercase tracking-widest text-slate-400">
-            System Prompt personalizado
+      {/* ── Directivas IA por Cliente (Extracción + Juez Semántico) ───── */}
+      <section className="space-y-3">
+        <div className="flex items-center gap-2 px-1">
+          <Sparkles className="h-4 w-4 text-primary" />
+          <span className="text-[11px] font-semibold uppercase tracking-[0.22em] text-muted-foreground">
+            Directivas IA por Cliente
           </span>
         </div>
-        <Textarea
-          value={systemPrompt}
-          onChange={(e) => {
-            setSystemPrompt(e.target.value);
-            setDirty(true);
-          }}
-          rows={5}
-          placeholder={`Instrucciones especiales para la IA al auditar dispensas del cliente ${config.nitSec}.\nEjemplo: "Verificar siempre que el diagnóstico coincida con el medicamento prescrito..."`}
-          className="w-full resize-none rounded-lg border border-input bg-background/80 px-4 py-3 font-mono text-sm leading-relaxed text-slate-200 outline-none transition placeholder:text-slate-600 focus:ring-2 focus:ring-ring"
-        />
-        <p className="mt-2 text-[11px] leading-relaxed text-slate-600">
-          Este prompt se inyecta como contexto adicional en cada auditoría del
-          cliente. Déjalo vacío para usar el comportamiento por defecto del
-          sistema.
-        </p>
+
+        <div className="space-y-5 rounded-lg border border-border bg-card p-5 sm:p-6">
+          <div className="space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <Label
+                htmlFor="client-system-prompt"
+                className="text-xs font-semibold text-foreground"
+              >
+                Instrucciones generales de extracción (System Prompt)
+              </Label>
+              <span className="font-mono text-[10px] text-muted-foreground">
+                {systemPrompt.length} caracteres
+              </span>
+            </div>
+            <Textarea
+              id="client-system-prompt"
+              value={systemPrompt}
+              onChange={(e) => {
+                setSystemPrompt(e.target.value);
+                setDirty(true);
+              }}
+              rows={3}
+              placeholder={`Instrucciones adicionales para la lectura de soportes del cliente ${config.nitSec}. Déjalo vacío para usar el comportamiento por defecto.`}
+              className="w-full resize-y rounded-lg border border-input bg-background px-4 py-3 font-mono text-xs leading-relaxed text-foreground outline-none transition placeholder:text-muted-foreground/60 focus:ring-2 focus:ring-ring"
+            />
+            <p className="text-[11px] leading-relaxed text-muted-foreground">
+              Contexto general inyectado durante la extracción documental de este cliente.
+            </p>
+          </div>
+
+          <div className="border-t border-border pt-5">
+            <div className="grid gap-5 lg:grid-cols-2">
+              {[
+                {
+                  id: "semantic-product-rules",
+                  label: "Reglas semánticas: productos / artículos",
+                  value: semanticProductRules,
+                  onChange: setSemanticProductRules,
+                  placeholder:
+                    "Criterios específicos de homologación para artículos o insumos de este cliente...",
+                  hint: "Se suma a la base global de artículos y se sincroniza con la extracción de ítems (prevalece en caso de conflicto).",
+                },
+                {
+                  id: "semantic-person-rules",
+                  label: "Reglas semánticas: identidad de personas",
+                  value: semanticPersonRules,
+                  onChange: setSemanticPersonRules,
+                  placeholder:
+                    "Criterios específicos de comparación nominal para pacientes o prescriptores de este cliente...",
+                  hint: "Se suma a la base global de comparación de nombres para pacientes y médicos de este cliente.",
+                },
+              ].map((rule) => (
+                <div key={rule.id} className="space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <Label
+                      htmlFor={rule.id}
+                      className="text-xs font-semibold text-foreground"
+                    >
+                      {rule.label}
+                    </Label>
+                    <span className="font-mono text-[10px] text-muted-foreground">
+                      {rule.value.length}/{MAX_SEMANTIC_RULE_LENGTH}
+                    </span>
+                  </div>
+                  <Textarea
+                    id={rule.id}
+                    value={rule.value}
+                    maxLength={MAX_SEMANTIC_RULE_LENGTH}
+                    onChange={(e) => {
+                      rule.onChange(e.target.value);
+                      setDirty(true);
+                    }}
+                    rows={4}
+                    placeholder={rule.placeholder}
+                    className="w-full resize-y rounded-lg border border-input bg-background px-4 py-3 font-mono text-xs leading-relaxed text-foreground outline-none transition placeholder:text-muted-foreground/60 focus:ring-2 focus:ring-ring"
+                  />
+                  <p className="text-[11px] leading-relaxed text-muted-foreground">
+                    {rule.hint}
+                  </p>
+                </div>
+              ))}
+            </div>
+          </div>
+        </div>
       </section>
 
       {/* ── Save Bar ─────────────────────────────────────────────────── */}
       <div
         className={cn(
-          "sticky bottom-4 z-20 flex items-center justify-between rounded-lg border px-5 py-4 transition-colors",
+          "sticky bottom-4 z-20 flex items-center justify-between rounded-lg border px-5 py-3.5 transition-colors",
           dirty
-            ? "border-primary/35 bg-popover/95"
+            ? "border-primary/40 bg-popover/95"
             : "border-border bg-card/95",
         )}
       >
         <div className="flex items-center gap-2">
           {dirty ? (
             <>
-              <span className="h-1.5 w-1.5 rounded-full bg-cyan-400" />
-              <span className="text-sm text-cyan-300">Cambios sin guardar</span>
+              <span className="h-2 w-2 rounded-full bg-primary" />
+              <span className="text-sm font-medium text-foreground">
+                Cambios pendientes por guardar
+              </span>
             </>
           ) : (
-            <span className="text-sm text-slate-600">
+            <span className="text-sm text-muted-foreground">
               Sin cambios pendientes
             </span>
           )}
@@ -909,7 +1000,7 @@ export function AuditConfigEditor({
             "inline-flex cursor-pointer items-center gap-2 rounded-md px-5 py-2.5 text-sm font-semibold transition-colors",
             dirty && !saving
               ? "bg-primary text-primary-foreground hover:bg-primary/90"
-              : "cursor-not-allowed bg-slate-800/40 text-slate-600",
+              : "cursor-not-allowed border border-border bg-muted text-muted-foreground",
           )}
         >
           <Save className="h-4 w-4" />

@@ -345,10 +345,12 @@ final class DocumentAuditOrchestratorTest extends TestCase
                 ['NitMedDocId' => 3, 'NitMedDocCodAlt' => 'FORM', 'NitMedDocNom' => 'FORMULA MEDICA'],
             ],
             auditConfig: [
-                'nitSec'       => '1165',
-                'activo'       => true,
-                'systemPrompt' => 'prompt-fixture',
-                'documents'    => [
+                'nitSec'               => '1165',
+                'activo'               => true,
+                'systemPrompt'         => 'prompt-fixture',
+                'semanticProductRules' => 'Regla productos cliente 1165',
+                'semanticPersonRules'  => 'Regla personas cliente 1165',
+                'documents'            => [
                     'FORMULA_MEDICA' => [
                         'docId'        => 3,
                         'fields'       => [
@@ -389,6 +391,8 @@ final class DocumentAuditOrchestratorTest extends TestCase
         $this->assertSame('FORMULA_MEDICA', $publisher->published[0]->payload['tipo_documento']);
         $this->assertSame('99', $publisher->published[0]->payload['attachment_id']);
         $this->assertSame('prompt-fixture', $publisher->published[0]->payload['system_prompt']);
+        $this->assertSame('Regla productos cliente 1165', $publisher->published[0]->payload['semantic_product_rules']);
+        $this->assertSame('Regla personas cliente 1165', $publisher->published[0]->payload['semantic_person_rules']);
         $this->assertArrayHasKey('physical_attachment', $publisher->published[0]->payload);
         $physical = $publisher->published[0]->payload['physical_attachment'];
         $this->assertIsArray($physical);
