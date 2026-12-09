@@ -425,22 +425,65 @@ final class AuditBatchOrchestrator
         array $summary
     ): ?array {
         // Permite migrar y completar jobs v1 en curso sin re-procesar páginas previas.
-        $freezeCursor = ($chunkState->chunkIndex > 1 && $chunkState->cursor !== null) ? $chunkState->cursor : null;
+        $cursor = ($chunkState->chunkIndex > 1 && $chunkState->cursor !== null) ? $chunkState->cursor : null;
+        $cursorDate = self::extractIsoDate($cursor['date'] ?? null);
         $accepted = (int) ($summary['accepted'] ?? 0);
+        $remainingLimit = max(1, min($limit, self::MAX_FREEZE_LIMIT) - $accepted);
+        $windows = self::buildMonthlyWindows($dateFrom, $dateTo);
+        $timeoutSeconds = AuditExecutionConfig::freezeQueryTimeoutSeconds();
 
-        // R-SQLTO: el lock no se puede renovar durante execute(); se renueva antes y después.
+        // R-SQLTO: el lock no se puede renovar durante execute(); se renueva antes y después de cada ventana SQL.
         $this->renewLockOrFail($jobId, $workerToken, $epoch, $lockTtl);
-        $sqlStartNs = hrtime(true);
-        $snapshot = $this->invoicesModel->getInvoicesForAuditBatch(
-            $facNitSec,
-            $dateFrom,
-            $dateTo,
-            max(1, min($limit, self::MAX_FREEZE_LIMIT) - $accepted),
-            $freezeCursor,
-            $jobId,
-            AuditExecutionConfig::freezeQueryTimeoutSeconds()
-        );
-        $sqlMs = (int) round((hrtime(true) - $sqlStartNs) / 1_000_000);
+
+        $compact = [];
+        $seenDispensas = [];
+        $windowsScanned = 0;
+        $totalSqlMs = 0;
+        $maxWindowSqlMs = 0;
+
+        foreach ($windows as [$windowFrom, $windowTo]) {
+            if ($cursorDate !== null && $windowTo < $cursorDate) {
+                continue;
+            }
+
+            $windowStartNs = hrtime(true);
+            $rows = $this->invoicesModel->getInvoicesForAuditBatch(
+                $facNitSec,
+                $windowFrom,
+                $windowTo,
+                $remainingLimit - count($compact),
+                $cursor,
+                $jobId,
+                $timeoutSeconds
+            );
+            $windowMs = (int) round((hrtime(true) - $windowStartNs) / 1_000_000);
+            $cursor = null;
+            $windowsScanned++;
+            $totalSqlMs += $windowMs;
+            $maxWindowSqlMs = max($maxWindowSqlMs, $windowMs);
+
+            $this->renewLockOrFail($jobId, $workerToken, $epoch, $lockTtl);
+
+            foreach ($rows as $row) {
+                $dispensa = isset($row['Dispensa']) ? trim((string) $row['Dispensa']) : '';
+                if ($dispensa !== '' && isset($seenDispensas[$dispensa])) {
+                    continue;
+                }
+                if ($dispensa !== '') {
+                    $seenDispensas[$dispensa] = true;
+                }
+                $compact[] = [
+                    'NitSec' => $row['NitSec'] ?? null,
+                    'DisId' => $row['DisId'] ?? null,
+                    'Dispensa' => $row['Dispensa'] ?? null,
+                    'DisFecSol' => $row['DisFecSol'] ?? null,
+                ];
+                if (count($compact) >= $remainingLimit) {
+                    break 2;
+                }
+            }
+        }
+        unset($seenDispensas);
 
         $logContext = [
             'job_id' => $jobId,
@@ -448,16 +491,18 @@ final class AuditBatchOrchestrator
             'date_from' => $dateFrom,
             'date_to' => $dateTo,
             'limit' => $limit,
-            'candidates_count' => count($snapshot),
-            'batch_generation_sql_ms' => $sqlMs,
+            'candidates_count' => count($compact),
+            'batch_generation_sql_ms' => $totalSqlMs,
+            'windows_total' => count($windows),
+            'windows_scanned' => $windowsScanned,
+            'max_window_sql_ms' => $maxWindowSqlMs,
         ];
         Logger::info('AuditBatchOrchestrator: snapshot SQL batch congelado', $logContext);
-        if (count($snapshot) === self::MAX_FREEZE_LIMIT) {
+        if (count($compact) === self::MAX_FREEZE_LIMIT) {
             Logger::warning('batch_freeze_limit_reached', $logContext);
         }
-        $this->renewLockOrFail($jobId, $workerToken, $epoch, $lockTtl);
 
-        if ($snapshot === []) {
+        if ($compact === []) {
             if ($accepted === 0 && $chunkState->chunkIndex === 1) {
                 if (!$this->jobStore->publishEmptyBatch($jobId, 0, 0, $epoch)) {
                     throw new RuntimeException('generation_fence_stale_on_empty_batch', 409);
@@ -475,19 +520,54 @@ final class AuditBatchOrchestrator
             return $this->responseFromSummary($this->requireSummary($jobId), $chunkState);
         }
 
-        $compact = array_map(static fn (array $row): array => [
-            'NitSec' => $row['NitSec'] ?? null,
-            'DisId' => $row['DisId'] ?? null,
-            'Dispensa' => $row['Dispensa'] ?? null,
-            'DisFecSol' => $row['DisFecSol'] ?? null,
-        ], $snapshot);
-        unset($snapshot);
-
         if (!$this->jobStore->storeFrozenCandidates($jobId, $compact, $epoch)) {
             throw new RuntimeException('generation_fence_stale_or_job_missing', 409);
         }
 
         return null;
+    }
+
+    /**
+     * Divide un rango `[dateFrom, dateTo]` en ventanas mensuales calendario contiguas.
+     *
+     * @return list<array{0:string,1:string}>
+     */
+    private static function buildMonthlyWindows(string $dateFrom, string $dateTo): array
+    {
+        $start = \DateTimeImmutable::createFromFormat('!Y-m-d', $dateFrom);
+        $end = \DateTimeImmutable::createFromFormat('!Y-m-d', $dateTo);
+        if ($start === false
+            || $end === false
+            || $start->format('Y-m-d') !== $dateFrom
+            || $end->format('Y-m-d') !== $dateTo
+            || $start > $end
+        ) {
+            return [[$dateFrom, $dateTo]];
+        }
+
+        $windows = [];
+        $cursor = $start;
+        while ($cursor <= $end) {
+            $monthEnd = $cursor->modify('last day of this month');
+            $windowEnd = $monthEnd < $end ? $monthEnd : $end;
+            $windows[] = [$cursor->format('Y-m-d'), $windowEnd->format('Y-m-d')];
+            $cursor = $windowEnd->modify('+1 day');
+        }
+
+        return $windows;
+    }
+
+    /**
+     * Extrae una fecha `YYYY-MM-DD` validada para omitir ventanas previas de un cursor heredado v1.
+     */
+    private static function extractIsoDate(mixed $value): ?string
+    {
+        if (!is_string($value) && !is_int($value)) {
+            return null;
+        }
+        $candidate = substr(trim((string) $value), 0, 10);
+
+        return preg_match('/^\d{4}-\d{2}-\d{2}$/', $candidate) === 1 ? $candidate : null;
     }
 
     /**
