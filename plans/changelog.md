@@ -1,5 +1,14 @@
 # Changelog AudFact
 
+## [2026-12-09] — refactor(audit): congelación batch incremental por ventanas mensuales en `AuditBatchOrchestrator` (`SDD-BATCH-MONTHLY-WINDOWS-001`)
+
+- **Problema resuelto**: Los jobs batch anuales (`YYYY-01-01` hasta hoy) de clientes de alto volumen (`2426` POSITIVA y `1165` SANITAS) fallaban sistemáticamente con `status: "failed"`, `total: 0` y `elapsed_ms: 301000` debido a que `AuditBatchOrchestrator::freezeCandidates()` ejecutaba una única consulta SQL anual sobre `#DISP/#CRUZE/#ADJ/#Sopo` superando los `300 s` de `AUDIT_BATCH_FREEZE_QUERY_TIMEOUT_SECONDS` (`HYT00` -> `audit.dlq`).
+- **Cambios**:
+  - `app/Services/Audit/AuditBatchOrchestrator.php`: refactorizado `freezeCandidates()` (más helpers estáticos `buildMonthlyWindows()` y `extractIsoDate()`) para particionar `[dateFrom, dateTo]` en ventanas mensuales calendario contiguas en orden cronológico FIFO (`enero -> hoy`, `ORDER BY s.fecha ASC`), renovar `batch:claim:{jobId}` antes y después de cada consulta SQL (`W + 1` renovaciones), compactar y deduplicar por `Dispensa` en una sola pasada, aplicar corte temprano al alcanzar `min($limit, MAX_FREEZE_LIMIT) - $accepted`, preservar compatibilidad con cursores heredados v1 y registrar `windows_total`, `windows_scanned` y `max_window_sql_ms` en `AuditBatchOrchestrator: snapshot SQL batch congelado` sin exponer PII.
+  - `tests/Support/FakeBatchInvoicesModel.php`: actualizado `getInvoicesForAuditBatch()` para filtrar `$this->invoices` por `[dateFrom, dateTo]` sobre `DisFecSol` antes de aplicar `$cursor` y `array_slice(..., $limit)`.
+  - `tests/Services/Audit/AuditBatchOrchestratorTest.php`: añadidas 8 pruebas unitarias deterministas cubriendo partición multi-mes/bisiesto/cruce de año, consolidación única en `storeFrozenCandidates()`, rangos vacíos (`publishEmptyBatch`), corte temprano por `limit`, cadencia `W + 1` del lock, deduplicación por `Dispensa`, salto de meses previos con cursor v1 y propagación de `SqlServerOperationException` (`HYT00`) con `epoch`.
+- **Documentación sincronizada**: `plans/sdd-congelacion-batch-ventanas-mensuales.md` (`SDD-BATCH-MONTHLY-WINDOWS-001`, Nivel A) y `plans/changelog.md`.
+
 ## [2026-12-07] — feat(audit): reglas semánticas configurables por cliente en BD, extracción y UI Next.js (`SDD-SEMANTIC-CLIENT-RULES-001`)
 
 - **Problema resuelto**: Las instrucciones del juez semántico (`SemanticBatchContract::PRODUCT_PROMPT` y `PERSON_PROMPT`) estaban fijas como constantes PHP, impidiendo configurar excepciones por cliente (p. ej. homologar pañales únicamente por talla sin rechazar por marca comercial como en `V13260601209`, donde además `ExtractionPromptBuilder` enviaba el artículo a `unmatched_articles` provocando `ITEM_SEGMENTATION_INCOMPLETE` en `CantidadEntregada`).

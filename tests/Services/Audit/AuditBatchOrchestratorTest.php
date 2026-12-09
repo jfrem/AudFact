@@ -1167,4 +1167,217 @@ final class AuditBatchOrchestratorTest extends TestCase
             Env::clearCache('AUDIT_BATCH_CHUNK_SIZE');
         }
     }
+
+    // ── Congelación por ventanas mensuales (SDD-BATCH-MONTHLY-WINDOWS-001) ─
+
+    public function testMultiMonthFreezeSplitsRangeIntoExactCalendarWindowsIncludingLeapAndYearCross(): void
+    {
+        $this->useRows([]);
+        $this->store->initJobExclusive(self::JOB, self::NIT, '2027-12-15', '2028-03-05', 100);
+
+        $this->orchestrator->enqueueBatch(self::NIT, '2027-12-15', '2028-03-05', 100, self::JOB, 'w1');
+
+        $ranges = array_map(
+            static fn (array $call): array => [$call['dateFrom'], $call['dateTo']],
+            $this->invoices->calls
+        );
+        $this->assertSame([
+            ['2027-12-15', '2027-12-31'],
+            ['2028-01-01', '2028-01-31'],
+            ['2028-02-01', '2028-02-29'],
+            ['2028-03-01', '2028-03-05'],
+        ], $ranges);
+    }
+
+    public function testMultiMonthFreezeConsolidatesIntoSingleFrozenJobAndSingleSqlPerMonth(): void
+    {
+        $rows = [
+            ['NitSec' => self::NIT, 'DisId' => '101', 'Dispensa' => 'D-ENE-1', 'DisFecSol' => '2026-01-10T08:00:00'],
+            ['NitSec' => self::NIT, 'DisId' => '102', 'Dispensa' => 'D-MAR-1', 'DisFecSol' => '2026-03-15T09:00:00'],
+            ['NitSec' => self::NIT, 'DisId' => '103', 'Dispensa' => 'D-ABR-1', 'DisFecSol' => '2026-04-20T10:00:00'],
+        ];
+        $this->useRows($rows);
+        $this->store->initJobExclusive(self::JOB, self::NIT, '2026-01-01', '2026-04-30', 100);
+        $this->startLogCapture();
+
+        $results = [];
+        $state = new BatchChunkState(chunkSizeOverride: 2);
+        for ($guard = 0; $guard < 10; $guard++) {
+            $result = $this->orchestrator->enqueueBatch(self::NIT, '2026-01-01', '2026-04-30', 100, self::JOB, 'w1', $state);
+            $results[] = $result;
+            if (!$result['has_more']) {
+                break;
+            }
+            $state = new BatchChunkState(
+                cursor: $result['next_cursor'],
+                chunkIndex: $state->chunkIndex + 1,
+                accumulatedTotal: $result['accumulated_total'],
+                chunkSizeOverride: 2,
+                candidateOffset: (int) $result['next_candidate_offset'],
+            );
+        }
+
+        $this->assertSame(4, $this->invoices->getCalls());
+        $this->assertSame(1, $this->store->countCalls('storeFrozenCandidates'));
+        $this->assertCount(2, $results);
+        $job = $this->store->jobs[self::JOB];
+        $this->assertTrue($job['sealed']);
+        $this->assertSame(3, $job['total']);
+        $this->assertSame(['D-ENE-1', 'D-MAR-1', 'D-ABR-1'], array_keys($this->store->byDispensa[self::JOB]));
+
+        $contexts = $this->logContextsContaining('snapshot SQL batch congelado');
+        $this->assertCount(1, $contexts);
+        $this->assertSame(4, $contexts[0]['windows_total']);
+        $this->assertSame(4, $contexts[0]['windows_scanned']);
+        $this->assertIsInt($contexts[0]['max_window_sql_ms']);
+        $this->assertGreaterThanOrEqual(0, $contexts[0]['max_window_sql_ms']);
+        $this->assertSame('***624', $contexts[0]['fac_nit_sec_masked']);
+        $this->assertStringNotContainsString('2624', $this->capturedContextsJson());
+    }
+
+    public function testMultiMonthEmptyRangesCloseWithPublishEmptyBatch(): void
+    {
+        $this->useRows([]);
+        $this->store->initJobExclusive(self::JOB, self::NIT, '2026-01-01', '2026-03-31', 100);
+
+        $result = $this->orchestrator->enqueueBatch(self::NIT, '2026-01-01', '2026-03-31', 100, self::JOB, 'w1');
+
+        $this->assertSame(3, $this->invoices->getCalls());
+        $this->assertSame(BatchJobStore::JOB_STATUS_COMPLETED, $result['status']);
+        $this->assertSame(0, $result['total']);
+        $this->assertSame(1, $this->store->countCalls('publishEmptyBatch'));
+        $this->assertSame(0, $this->store->countCalls('storeFrozenCandidates'));
+    }
+
+    public function testMultiMonthFreezeStopsEarlyWhenLimitIsReached(): void
+    {
+        $rows = [
+            ['NitSec' => self::NIT, 'DisId' => '1', 'Dispensa' => 'E1', 'DisFecSol' => '2026-01-05T00:00:00'],
+            ['NitSec' => self::NIT, 'DisId' => '2', 'Dispensa' => 'E2', 'DisFecSol' => '2026-01-06T00:00:00'],
+            ['NitSec' => self::NIT, 'DisId' => '3', 'Dispensa' => 'E3', 'DisFecSol' => '2026-01-07T00:00:00'],
+            ['NitSec' => self::NIT, 'DisId' => '4', 'Dispensa' => 'F1', 'DisFecSol' => '2026-02-05T00:00:00'],
+            ['NitSec' => self::NIT, 'DisId' => '5', 'Dispensa' => 'F2', 'DisFecSol' => '2026-02-06T00:00:00'],
+            ['NitSec' => self::NIT, 'DisId' => '6', 'Dispensa' => 'F3', 'DisFecSol' => '2026-02-07T00:00:00'],
+            ['NitSec' => self::NIT, 'DisId' => '7', 'Dispensa' => 'M1', 'DisFecSol' => '2026-03-05T00:00:00'],
+            ['NitSec' => self::NIT, 'DisId' => '8', 'Dispensa' => 'M2', 'DisFecSol' => '2026-03-06T00:00:00'],
+            ['NitSec' => self::NIT, 'DisId' => '9', 'Dispensa' => 'M3', 'DisFecSol' => '2026-03-07T00:00:00'],
+        ];
+        $this->useRows($rows);
+        $this->store->initJobExclusive(self::JOB, self::NIT, '2026-01-01', '2026-03-31', 4);
+        $this->startLogCapture();
+
+        $result = $this->orchestrator->enqueueBatch(self::NIT, '2026-01-01', '2026-03-31', 4, self::JOB, 'w1', new BatchChunkState(chunkSizeOverride: 10));
+
+        $this->assertSame(2, $this->invoices->getCalls());
+        $this->assertSame([4, 1], array_column($this->invoices->calls, 'limit'));
+        $this->assertSame(4, $this->store->jobs[self::JOB]['candidates_count']);
+        $this->assertSame(4, $result['total']);
+        $contexts = $this->logContextsContaining('snapshot SQL batch congelado');
+        $this->assertSame(3, $contexts[0]['windows_total']);
+        $this->assertSame(2, $contexts[0]['windows_scanned']);
+    }
+
+    public function testMultiMonthFreezeRenewsLockAroundEachWindowAndMaintainsFencing(): void
+    {
+        $this->useRows([]);
+        $this->store->initJobExclusive(self::JOB, self::NIT, '2026-01-01', '2026-03-31', 100);
+        $sequence = [];
+        $this->invoices->onQuery = static function () use (&$sequence): void {
+            $sequence[] = 'sql';
+        };
+        $this->store->interceptors['renewJobGenerationLock'] = static function () use (&$sequence): void {
+            $sequence[] = 'renew';
+        };
+
+        $this->orchestrator->enqueueBatch(self::NIT, '2026-01-01', '2026-03-31', 100, self::JOB, 'w1');
+
+        $this->assertSame(['renew', 'sql', 'renew', 'sql', 'renew', 'sql', 'renew'], $sequence);
+    }
+
+    public function testMultiMonthFreezeDeduplicatesDispensaAcrossWindows(): void
+    {
+        $rows = [
+            ['NitSec' => self::NIT, 'DisId' => '1', 'Dispensa' => 'D-DUP', 'DisFecSol' => '2026-01-31T23:59:00'],
+            ['NitSec' => self::NIT, 'DisId' => '1', 'Dispensa' => 'D-DUP', 'DisFecSol' => '2026-02-01T00:01:00'],
+            ['NitSec' => self::NIT, 'DisId' => '2', 'Dispensa' => 'D-OK', 'DisFecSol' => '2026-02-05T00:00:00'],
+        ];
+        $this->useRows($rows);
+        $this->store->initJobExclusive(self::JOB, self::NIT, '2026-01-01', '2026-02-28', 100);
+
+        $result = $this->orchestrator->enqueueBatch(self::NIT, '2026-01-01', '2026-02-28', 100, self::JOB, 'w1');
+
+        $this->assertSame(2, $this->store->jobs[self::JOB]['candidates_count']);
+        $this->assertSame(2, $result['total']);
+        $this->assertSame(['D-DUP', 'D-OK'], array_keys($this->store->byDispensa[self::JOB]));
+    }
+
+    public function testMultiMonthFreezeWithV1CursorSkipsPriorWindowsAndAppliesCursorOnce(): void
+    {
+        $rows = [
+            ['NitSec' => self::NIT, 'DisId' => '1001', 'Dispensa' => 'D-ENE-1', 'DisFecSol' => '2026-01-10T00:00:00'],
+            ['NitSec' => self::NIT, 'DisId' => '2001', 'Dispensa' => 'D-FEB-1', 'DisFecSol' => '2026-02-10T00:00:00'],
+            ['NitSec' => self::NIT, 'DisId' => '3001', 'Dispensa' => 'D-MAR-1', 'DisFecSol' => '2026-03-05T00:00:00'],
+            ['NitSec' => self::NIT, 'DisId' => '3002', 'Dispensa' => 'D-MAR-2', 'DisFecSol' => '2026-03-10T00:00:00'],
+            ['NitSec' => self::NIT, 'DisId' => '3003', 'Dispensa' => 'D-MAR-3', 'DisFecSol' => '2026-03-20T00:00:00'],
+            ['NitSec' => self::NIT, 'DisId' => '4001', 'Dispensa' => 'D-ABR-1', 'DisFecSol' => '2026-04-05T00:00:00'],
+        ];
+        $this->useRows($rows);
+        $this->store->seedJob(self::JOB, [
+            'limit' => 10,
+            'accepted' => 2,
+            'total' => 2,
+            'last_committed_chunk' => 1,
+            'last_continuation_dispatched_chunk' => 1,
+            'candidates_frozen' => false,
+        ]);
+        $this->store->audits[self::JOB] = ['a1' => ['dis_det_nro' => 'X1', 'status' => 'pending'], 'a2' => ['dis_det_nro' => 'X2', 'status' => 'pending']];
+        $this->store->byDispensa[self::JOB] = ['X1' => ['audit_id' => 'a1', 'dispatched' => true], 'X2' => ['audit_id' => 'a2', 'dispatched' => true]];
+        $cursor = ['date' => '2026-03-10T00:00:00', 'disId' => '3002', 'dispensa' => 'D-MAR-2'];
+
+        $this->orchestrator->enqueueBatch(
+            self::NIT,
+            '2026-01-01',
+            '2026-04-30',
+            10,
+            self::JOB,
+            'w1',
+            new BatchChunkState(cursor: $cursor, chunkIndex: 2, accumulatedTotal: 2, chunkSizeOverride: 1)
+        );
+
+        $this->assertSame(2, $this->invoices->getCalls());
+        $this->assertSame('2026-03-01', $this->invoices->calls[0]['dateFrom']);
+        $this->assertSame($cursor, $this->invoices->calls[0]['cursor']);
+        $this->assertSame(8, $this->invoices->calls[0]['limit']);
+        $this->assertSame('2026-04-01', $this->invoices->calls[1]['dateFrom']);
+        $this->assertNull($this->invoices->calls[1]['cursor']);
+        $this->assertSame(7, $this->invoices->calls[1]['limit']);
+        $this->assertSame(['D-MAR-3', 'D-ABR-1'], array_column($this->store->candidates[self::JOB], 'Dispensa'));
+    }
+
+    public function testMultiMonthFreezePropagatesSqlTimeoutWithEpochWhenMiddleWindowFails(): void
+    {
+        $this->useRows([
+            ['NitSec' => self::NIT, 'DisId' => '1001', 'Dispensa' => 'D-ENE-1', 'DisFecSol' => '2026-01-10T00:00:00'],
+        ]);
+        $this->store->initJobExclusive(self::JOB, self::NIT, '2026-01-01', '2026-03-31', 100);
+        $timeout = new SqlServerOperationException('db2', 'execute', SqlServerOperationMode::READ, 1, 'HYT00', false, new \PDOException('Query timeout expired'));
+        $attempt = 0;
+        $this->invoices->onQuery = static function () use (&$attempt, $timeout): void {
+            $attempt++;
+            if ($attempt === 2) {
+                throw $timeout;
+            }
+        };
+
+        try {
+            $this->orchestrator->enqueueBatch(self::NIT, '2026-01-01', '2026-03-31', 100, self::JOB, 'w1');
+            $this->fail('Se esperaba JobGenerationFailedException.');
+        } catch (JobGenerationFailedException $error) {
+            $this->assertSame(1, $error->epoch);
+            $this->assertSame($timeout, $error->getPrevious());
+        }
+
+        $this->assertSame(0, $this->store->countCalls('storeFrozenCandidates'));
+        $this->assertSame([], $this->store->locks);
+    }
 }

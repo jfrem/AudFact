@@ -51,9 +51,21 @@ final class FakeBatchInvoicesModel extends InvoicesModel
             ($this->onQuery)();
         }
 
+        $filtered = array_values(array_filter(
+            $this->invoices,
+            static function (array $invoice) use ($dateFrom, $dateTo): bool {
+                $rowDate = substr(trim((string) ($invoice['DisFecSol'] ?? '')), 0, 10);
+                if (preg_match('/^\d{4}-\d{2}-\d{2}$/', $rowDate) !== 1) {
+                    return true;
+                }
+
+                return $rowDate >= $dateFrom && $rowDate <= $dateTo;
+            }
+        ));
+
         $startIndex = 0;
         if ($cursor !== null) {
-            foreach ($this->invoices as $idx => $invoice) {
+            foreach ($filtered as $idx => $invoice) {
                 if (($invoice['DisId'] ?? '') === ($cursor['disId'] ?? null) && ($invoice['Dispensa'] ?? '') === ($cursor['dispensa'] ?? null)) {
                     $startIndex = $idx + 1;
                     break;
@@ -61,7 +73,7 @@ final class FakeBatchInvoicesModel extends InvoicesModel
             }
         }
 
-        return array_slice($this->invoices, $startIndex, $limit);
+        return array_slice($filtered, $startIndex, $limit);
     }
 
     /**
