@@ -5,8 +5,9 @@ declare(strict_types=1);
 namespace App\Services\Audit\Pipeline;
 
 use App\Services\Audit\GeminiCallMetrics;
-use App\Services\Audit\GeminiGateway;
 use App\Services\Audit\GeminiConfig;
+use App\Services\Audit\GeminiGateway;
+use App\Services\Audit\GeminiOperationException;
 use App\Services\Audit\GeminiResponseException;
 use App\Services\Audit\GeminiResponseFailureReason;
 use App\Services\Audit\Telemetry\TelemetryPublisher;
@@ -226,8 +227,17 @@ final class DocumentExtractionWorker extends AuditEventConsumer
                     'reason' => $error->reason->value,
                     'declared_mime' => $document['mime'],
                     'size_bytes' => strlen(base64_decode($document['data'], true) ?: '')
-                ]);
-            } catch (\App\Services\Audit\GeminiOperationException $error) {
+                ], $start);
+            } catch (GeminiResponseException $error) {
+                if ($error->retryable()) {
+                    throw $error;
+                }
+                return $this->prepareRejection($task, $document, [
+                    'reason' => $this->mapGeminiResponseToRejectionReason($error),
+                    'declared_mime' => $document['mime'],
+                    'size_bytes' => strlen(base64_decode($document['data'], true) ?: ''),
+                ], $start, ['gemini_reason' => $error->reasonCode()]);
+            } catch (GeminiOperationException $error) {
                 if ($error->documentRejectionReason === null) {
                     throw $error;
                 }
@@ -235,7 +245,7 @@ final class DocumentExtractionWorker extends AuditEventConsumer
                     'reason' => $error->documentRejectionReason,
                     'declared_mime' => $document['mime'],
                     'size_bytes' => strlen(base64_decode($document['data'], true) ?: '')
-                ]);
+                ], $start);
             }
             $state = $this->buildDocumentState($hash, $document, $extraction, self::elapsedMs($start), $contractHash, $promptHash);
             $effects['state_transitions'][] = AuditTaskEffects::transition($task, 'mark_extracted', $event->documentId, $state);
@@ -263,20 +273,31 @@ final class DocumentExtractionWorker extends AuditEventConsumer
         return $effects;
     }
 
-    private function prepareRejection(AuditTask $task, array $document, array $integrity, ?int $startedAt = null): array
-    {
+    /**
+     * @param array<string,mixed> $document
+     * @param array<string,mixed> $integrity
+     * @param array<string,mixed> $extraTelemetryMeta
+     * @return array<string,mixed>
+     */
+    private function prepareRejection(
+        AuditTask $task,
+        array $document,
+        array $integrity,
+        int $startedAt,
+        array $extraTelemetryMeta = []
+    ): array {
         $event = $task->event();
         $reason = (string) ($integrity['reason'] ?? '');
         $disDetNro = trim((string) ($event->payload['dis_det_nro'] ?? '')) ?: null;
         $telemetryMeta = ['worker' => $this->consumer(), 'document_type' => $this->resolveDocumentType($event->payload)];
-        $durationMs = $startedAt !== null ? self::elapsedMs($startedAt) : 0;
+        $durationMs = self::elapsedMs($startedAt);
         $this->telemetryPublisher->rejected(
             $event->auditId,
             'extraction',
             $durationMs,
             $event->documentId,
             $disDetNro,
-            array_merge($telemetryMeta, ['reason' => $reason]),
+            array_merge($telemetryMeta, ['reason' => $reason], $extraTelemetryMeta),
             $event->jobId
         );
         if (!DocumentRejectionReason::isAllowed($reason)) {
@@ -302,6 +323,12 @@ final class DocumentExtractionWorker extends AuditEventConsumer
             'rejected'
         );
         $effects['outbox'][] = AuditTaskEffects::event($task, $next, 'rejected');
+        Logger::info('Document rejected during extraction', [
+            'auditId'    => $event->auditId,
+            'documentId' => $event->documentId,
+            'reason'     => $reason,
+            'mime'       => $patch['mime'],
+        ]);
         return $effects;
     }
 
@@ -317,212 +344,9 @@ final class DocumentExtractionWorker extends AuditEventConsumer
         $this->documentCache->release($key, $lane);
     }
 
-    protected function afterTerminalFailure(AuditEvent $event, \Throwable $error): void
-    {
-        $key = $event->payload['blob_reference_key'] ?? null;
-        if ($key === null) {
-            return;
-        }
-        if (!is_string($key) || !str_starts_with($key, 'audit:blob:') || strlen($key) > 512) {
-            Logger::warning('Document extraction: referencia BLOB terminal inválida', ['audit_id' => $event->auditId]);
-            return;
-        }
-        $this->releaseBlob($event, $key);
-    }
-
     protected function handle(AuditEvent $event): void
     {
-        $totalStartTime = microtime(true);
-        if ($event->auditId === null || $event->documentId === null) {
-            throw new RuntimeException('document_downloaded sin audit_id o document_id');
-        }
-
-        $payload       = $event->payload;
-        $this->requiredString($payload, 'attachment_id'); // guarda contractual — campo obligatorio en document_downloaded
-        $disDetNro     = $this->requiredString($payload, 'dis_det_nro');
-        $contract      = $this->requiredArray($payload, 'extraction_contract');
-        $documentType  = $this->resolveDocumentType($payload);
-        $contractHash  = (string) ($payload['contract_hash'] ?? $contract['contract_hash'] ?? '');
-        $blobKey       = $this->requiredString($payload, 'blob_reference_key');
-        $documentHash  = $this->requiredString($payload, 'document_hash');
-
-        $telemetryMeta       = ['worker' => $this->consumer(), 'document_type' => $documentType];
-        $extractionStartedAt = hrtime(true);
-
-        $this->telemetryPublisher->started(
-            $event->auditId,
-            'extraction',
-            $event->documentId,
-            $disDetNro,
-            $telemetryMeta,
-            $event->jobId
-        );
-
-        try {
-            $userPrompt = $this->promptBuilder->buildUserPrompt($documentType, $payload, $contract);
-            $systemPrompt = $this->promptBuilder->buildSystemPrompt($payload, $contract);
-            $promptContextHash = $this->promptBuilder->promptContextHash($userPrompt, $systemPrompt);
-            $stored = $this->stateStore->getAudit($event->auditId)['documents'][$event->documentId] ?? null;
-            if ($this->canReplayStoredExtraction($stored, $documentHash, $contractHash, $promptContextHash)) {
-                $this->publishDocumentExtracted($event, $payload, $stored);
-                $this->releaseBlob($event, $blobKey);
-                $this->telemetryPublisher->completed(
-                    $event->auditId,
-                    'extraction',
-                    self::elapsedMs($extractionStartedAt),
-                    $event->documentId,
-                    $disDetNro,
-                    array_merge($telemetryMeta, ['replayed_stored_result' => true]),
-                    $event->jobId
-                );
-                return;
-            }
-            $document  = $this->documentInput->resolve($event);
-            $integrity = DocumentIntegrityValidator::validate($document);
-
-            if (!$integrity['valid']) {
-                $this->handleRejectedDocument($event, $payload, $document, $integrity);
-                $this->releaseBlob($event, $blobKey);
-                $this->telemetryPublisher->rejected(
-                    $event->auditId,
-                    'extraction',
-                    self::elapsedMs($extractionStartedAt),
-                    $event->documentId,
-                    $disDetNro,
-                    array_merge($telemetryMeta, ['reason' => (string) ($integrity['reason'] ?? '')]),
-                    $event->jobId
-                );
-                return;
-            }
-
-            $cacheKey          = $this->cacheManager->computeCacheKey($documentHash, $contractHash, $promptContextHash);
-
-            try {
-                $extraction = $this->resolveExtraction(
-                    $cacheKey,
-                    $document,
-                    $documentType,
-                    $payload,
-                    $contract,
-                    $userPrompt,
-                    $systemPrompt,
-                    $disDetNro,
-                    $event,
-                    $this->gateway
-                );
-            } catch (RasterizationFailureException $rasterError) {
-                $integrity = [
-                    'valid'         => false,
-                    'reason'        => $rasterError->reason->value,
-                    'declared_mime' => $document['mime'] ?? '',
-                    'detected_mime' => null,
-                    'size_bytes'    => strlen(base64_decode($document['data'] ?? '', true) ?: ''),
-                ];
-                $this->handleRejectedDocument($event, $payload, $document, $integrity);
-                $this->releaseBlob($event, $blobKey);
-                $this->telemetryPublisher->rejected(
-                    $event->auditId,
-                    'extraction',
-                    self::elapsedMs($extractionStartedAt),
-                    $event->documentId,
-                    $disDetNro,
-                    array_merge($telemetryMeta, ['reason' => $rasterError->reason->value]),
-                    $event->jobId
-                );
-                return;
-            } catch (GeminiResponseException $geminiResponse) {
-                if (!$geminiResponse->retryable()) {
-                    $reason    = $this->mapGeminiResponseToRejectionReason($geminiResponse);
-                    $integrity = [
-                        'valid'         => false,
-                        'reason'        => $reason,
-                        'declared_mime' => $document['mime'] ?? '',
-                        'detected_mime' => null,
-                        'size_bytes'    => strlen(base64_decode($document['data'] ?? '', true) ?: ''),
-                    ];
-                    $this->handleRejectedDocument($event, $payload, $document, $integrity);
-                    $this->releaseBlob($event, $blobKey);
-                    $this->telemetryPublisher->rejected(
-                        $event->auditId,
-                        'extraction',
-                        self::elapsedMs($extractionStartedAt),
-                        $event->documentId,
-                        $disDetNro,
-                        array_merge($telemetryMeta, ['reason' => $reason, 'gemini_reason' => $geminiResponse->reasonCode()]),
-                        $event->jobId
-                    );
-                    return;
-                }
-                throw $geminiResponse; // MISSING_CANDIDATE es retryable → pipeline retry normal
-            } catch (RuntimeException $geminiError) {
-                if ($this->isGeminiDocumentContentError($geminiError)) {
-                    $reason    = $this->classifyGeminiContentError($geminiError);
-                    $integrity = [
-                        'valid'         => false,
-                        'reason'        => $reason,
-                        'declared_mime' => $document['mime'] ?? '',
-                        'detected_mime' => null,
-                        'size_bytes'    => strlen(base64_decode($document['data'] ?? '', true) ?: ''),
-                    ];
-                    $this->handleRejectedDocument($event, $payload, $document, $integrity);
-                    $this->releaseBlob($event, $blobKey);
-                    $this->telemetryPublisher->rejected(
-                        $event->auditId,
-                        'extraction',
-                        self::elapsedMs($extractionStartedAt),
-                        $event->documentId,
-                        $disDetNro,
-                        array_merge($telemetryMeta, ['reason' => $reason]),
-                        $event->jobId
-                    );
-                    return;
-                }
-                throw $geminiError;
-            }
-
-            $extractionDurationMs = (int) ((microtime(true) - $totalStartTime) * 1000);
-            $documentState        = $this->buildDocumentState(
-                $documentHash,
-                $document,
-                $extraction,
-                $extractionDurationMs,
-                $contractHash,
-                $promptContextHash
-            );
-
-            if (!$this->stateStore->markDocumentExtracted($event->auditId, $event->documentId, $documentState)) {
-                throw new RuntimeException('No se pudo persistir la extracción del documento en Redis');
-            }
-
-            $this->publishDocumentExtracted($event, $payload, $documentState);
-            $this->releaseBlob($event, $blobKey);
-
-            $totalDurationMs = (microtime(true) - $totalStartTime) * 1000;
-            $this->logDocumentExtracted($event, $documentState, $totalDurationMs);
-            $this->telemetryPublisher->completed(
-                $event->auditId,
-                'extraction',
-                self::elapsedMs($extractionStartedAt),
-                $event->documentId,
-                $disDetNro,
-                array_merge($telemetryMeta, [
-                    'cache_hit'          => (bool) ($documentState['cache_hit'] ?? false),
-                    'gemini_duration_ms' => (int) ($documentState['gemini_duration_ms'] ?? 0),
-                ]),
-                $event->jobId
-            );
-        } catch (\Throwable $error) {
-            $this->telemetryPublisher->failed(
-                $event->auditId,
-                'extraction',
-                self::elapsedMs($extractionStartedAt),
-                $event->documentId,
-                $disDetNro,
-                array_merge($telemetryMeta, ['error_class' => get_class($error)]),
-                $event->jobId
-            );
-            throw $error;
-        }
+        throw new \LogicException('extraction_worker_requires_execution_v2');
     }
 
     // ─── Extracción (caché + Gemini) ─────────────────────────────────────────
@@ -703,90 +527,6 @@ final class DocumentExtractionWorker extends AuditEventConsumer
         return $documentState;
     }
 
-    // ─── Publicación de eventos ──────────────────────────────────────────────
-
-    /**
-     * @param array<string,mixed> $payload
-     * @param array<string,mixed> $documentState
-     */
-    private function publishDocumentExtracted(AuditEvent $event, array $payload, array $documentState): void
-    {
-        $this->publisher->publish($event->followUp(
-            eventType: AuditEvent::TYPE_DOCUMENT_EXTRACTED,
-            documentId: $event->documentId,
-            payload: self::compactExtractedPayload($payload, $documentState),
-        ));
-    }
-
-    /** @param array<string,mixed> $documentState */
-    private function logDocumentExtracted(AuditEvent $event, array $documentState, float $totalDurationMs): void
-    {
-        $downloadDurationMs  = (int) ($documentState['download_duration_ms'] ?? 0);
-        $geminiDurationMs    = (int) ($documentState['gemini_duration_ms'] ?? 0);
-        $localCpuDurationMs  = max(0.0, $totalDurationMs - $geminiDurationMs);
-
-        Logger::info('Document extraction event processed', [
-            'auditId'               => $event->auditId,
-            'documentId'            => $event->documentId,
-            'cache_hit'             => (bool) ($documentState['cache_hit'] ?? false),
-            'total_duration_ms'     => (int) $totalDurationMs,
-            'download_duration_ms'  => $downloadDurationMs,
-            'gemini_duration_ms'    => $geminiDurationMs,
-            'local_cpu_duration_ms' => (int) $localCpuDurationMs,
-        ]);
-    }
-
-    // ─── Manejo de documentos rechazados ─────────────────────────────────────
-
-    /**
-     * @param array<string,mixed> $integrity
-     */
-    private function handleRejectedDocument(
-        AuditEvent $event,
-        array $payload,
-        array $document,
-        array $integrity
-    ): void {
-        $documentType = $this->resolveDocumentType($payload);
-        $reason       = (string) ($integrity['reason'] ?? '');
-        if (!DocumentRejectionReason::isAllowed($reason)) {
-            throw new \DomainException('La extracción intentó publicar una razón documental no permitida.');
-        }
-
-        $patch = [
-            'rejection_class'      => DocumentRejectionReason::REJECTION_CLASS,
-            'rejection_reason'     => $reason,
-            'rejection_origin'     => static::class,
-            'document_type'        => $documentType,
-            'mime'                 => (string) ($integrity['declared_mime'] ?? $document['mime'] ?? ''),
-            'detected_mime'        => $integrity['detected_mime'] ?? null,
-            'size_bytes'           => (int) ($integrity['size_bytes'] ?? 0),
-            'download_duration_ms' => (int) ($document['duration_ms'] ?? 0),
-            'rejected_at'          => gmdate('Y-m-d\TH:i:s\Z'),
-        ];
-
-        if (!$this->stateStore->markDocumentRejected(
-            (string) $event->auditId,
-            (string) $event->documentId,
-            $patch
-        )) {
-            throw new RuntimeException('No se pudo marcar el documento como rechazado en Redis');
-        }
-
-        $this->publisher->publish($event->followUp(
-            eventType: AuditEvent::TYPE_DOCUMENT_REJECTED,
-            documentId: $event->documentId,
-            payload: self::compactRejectedPayload($payload, $patch),
-        ));
-
-        Logger::info('Document rejected by integrity validation', [
-            'auditId'    => $event->auditId,
-            'documentId' => $event->documentId,
-            'reason'     => $reason,
-            'mime'       => $patch['mime'],
-        ]);
-    }
-
     // ─── Helpers de segmentación ──────────────────────────────────────────────
 
     /**
@@ -835,36 +575,6 @@ final class DocumentExtractionWorker extends AuditEventConsumer
             GeminiResponseFailureReason::UNSAFE_FINISH_REASON => DocumentRejectionReason::GEMINI_UNSAFE_FINISH,
             default                                           => DocumentRejectionReason::GEMINI_DECODE_FAILURE,
         };
-    }
-
-    // ─── Clasificación de errores Gemini ──────────────────────────────────────
-
-    private function isGeminiDocumentContentError(RuntimeException $e): bool
-    {
-        if ($e->getCode() !== 400) {
-            return false;
-        }
-
-        $msg = $e->getMessage();
-        return stripos($msg, 'no pages') !== false
-            || stripos($msg, 'could not be decoded') !== false
-            || stripos($msg, 'failed to decode') !== false
-            || stripos($msg, 'unsupported file') !== false
-            || stripos($msg, 'unsupported media') !== false
-            || stripos($msg, 'unsupported format') !== false
-            || stripos($msg, 'corrupted') !== false
-            || stripos($msg, 'corrupt file') !== false
-            || stripos($msg, 'corrupt image') !== false;
-    }
-
-    private function classifyGeminiContentError(RuntimeException $e): string
-    {
-        $msg = $e->getMessage();
-        if (stripos($msg, 'no pages') !== false) {
-            return DocumentRejectionReason::EMPTY_PDF_NO_PAGES;
-        }
-
-        return DocumentRejectionReason::GEMINI_DECODE_FAILURE;
     }
 
     // ─── Utilidades ──────────────────────────────────────────────────────────

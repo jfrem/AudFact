@@ -7,15 +7,22 @@ namespace Tests\Services\Audit\Pipeline;
 use App\Services\Audit\Pipeline\AuditEvent;
 use App\Services\Audit\Pipeline\AuditEventPublisher;
 use App\Services\Audit\Pipeline\AuditStateStore;
+use App\Services\Audit\Pipeline\AuditTask;
+use App\Services\Audit\Pipeline\AuditTaskEffects;
+use App\Services\Audit\Pipeline\AuditTaskStage;
 use App\Services\Audit\Pipeline\DocumentExtractionContractBuilder;
 use App\Services\Audit\Pipeline\DocumentExtractionWorker;
 use App\Services\Audit\Pipeline\DocumentPdfRasterizer;
+use App\Services\Audit\Pipeline\DocumentRejectionReason;
 use App\Services\Audit\Pipeline\ExtractionPromptBuilder;
+use App\Services\Audit\Pipeline\FairAuditTaskQueue;
+use App\Services\Audit\Pipeline\GeminiQuotaBudget;
 use App\Services\Audit\Pipeline\PdfContentFailure;
 use App\Services\Audit\Pipeline\RasterizationFailureException;
 use App\Services\Audit\GeminiGateway;
+use App\Services\Audit\GeminiOperationException;
 use App\Services\Audit\GeminiResponseException;
-use App\Services\Audit\GeminiResponseFailureReason;
+use App\Services\Audit\Telemetry\TelemetryPublisher;
 use Core\RedisClient;
 use PHPUnit\Framework\TestCase;
 use PHPUnit\Framework\Attributes\DataProvider;
@@ -42,35 +49,22 @@ final class DocumentExtractionWorkerTest extends TestCase
         });
         $redis->method('set')->willReturn(true);
         $gateway = new StubGeminiGateway($this->geminiStructuredOutputResponse());
-        $publisher = $this->createMock(AuditEventPublisher::class);
-        $calls = 0;
-        $published = null;
-        $publisher->method('publish')->willReturnCallback(static function (AuditEvent $event) use (&$calls, &$published): string {
-            if (++$calls === 1) throw new RuntimeException('Publicación interrumpida');
-            $published = $event;
-            return '1-0';
-        });
         $worker = new DocumentExtractionWorker(stateStore: $store, gateway: $gateway, redis: $redis,
-            publisher: $publisher, pdfRasterizer: new PassthroughPdfRasterizer());
+            publisher: $this->createStub(AuditEventPublisher::class), pdfRasterizer: new PassthroughPdfRasterizer());
         $event = $this->documentDownloadedEvent($auditId, $documentId);
 
         // Act:
-        try {
-            $worker->processEvent($event);
-            self::fail('Se esperaba publicación interrumpida');
-        } catch (RuntimeException $error) {
-            self::assertSame('Publicación interrumpida', $error->getMessage());
-        }
-        $persisted = $store->lastPatch;
+        $first = $this->runPrepareTask($worker, $event, $store);
+        $persisted = $first['transition']['data'];
         $store->auditState = ['documents' => [$documentId => array_replace($persisted, ['status' => $storedStatus])]];
         $blobAvailable = false;
-        $worker->processEvent($event);
+        $second = $this->runPrepareTask($worker, $event, $store);
 
         // Assert:
         self::assertSame(1, $gateway->calls);
-        self::assertSame($persisted, $store->lastPatch);
-        self::assertSame($persisted['extraction_result'], $published->payload['extraction_result']);
-        self::assertSame($persisted['gemini_duration_ms'], $published->payload['gemini_duration_ms']);
+        self::assertSame([], $second['effects']['state_transitions']);
+        self::assertSame($persisted['extraction_result'], $second['event']->payload['extraction_result']);
+        self::assertSame($persisted['gemini_duration_ms'], $second['event']->payload['gemini_duration_ms']);
     }
 
     public static function persistedExtractionStates(): iterable
@@ -85,7 +79,6 @@ final class DocumentExtractionWorkerTest extends TestCase
         $auditId = AuditEvent::uuidV4();
         $documentId = AuditEvent::uuidV4();
         $base64 = $this->validPdfBase64();
-        $publisher = new ExtractionPublisher();
         $store = new ExtractionRecordingStateStore();
         $redis = $this->createMock(RedisClient::class);
         $redis->method('eval')->willReturn(1);
@@ -107,16 +100,17 @@ final class DocumentExtractionWorkerTest extends TestCase
             stateStore: $store,
             gateway: $gateway,
             redis: $redis,
-            publisher: $publisher,
+            publisher: $this->createStub(AuditEventPublisher::class),
             consumerName: 'extractor-test',
             pdfRasterizer: $rasterizer
         );
-        $worker->processEvent($this->documentDownloadedEvent($auditId, $documentId));
+        $result = $this->runPrepareTask($worker, $this->documentDownloadedEvent($auditId, $documentId), $store);
 
         $this->assertSame(0, $gateway->calls);
-        $this->assertSame('EMPTY_PDF_NO_PAGES', $store->lastRejectedPatch['rejection_reason'] ?? null);
-        $this->assertSame(AuditEvent::TYPE_DOCUMENT_REJECTED, $publisher->published[0]->eventType);
-        $this->assertSame('EMPTY_PDF_NO_PAGES', $publisher->published[0]->payload['rejection_reason'] ?? null);
+        $this->assertSame('mark_rejected', $result['transition']['op'] ?? null);
+        $this->assertSame('EMPTY_PDF_NO_PAGES', $result['transition']['data']['rejection_reason'] ?? null);
+        $this->assertSame(AuditEvent::TYPE_DOCUMENT_REJECTED, $result['event']->eventType);
+        $this->assertSame('EMPTY_PDF_NO_PAGES', $result['event']->payload['rejection_reason'] ?? null);
     }
 
     public function testExceedsPageLimitRasterizationPublishesTypedDocumentRejection(): void
@@ -124,7 +118,6 @@ final class DocumentExtractionWorkerTest extends TestCase
         $auditId = AuditEvent::uuidV4();
         $documentId = AuditEvent::uuidV4();
         $base64 = $this->validPdfBase64();
-        $publisher = new ExtractionPublisher();
         $store = new ExtractionRecordingStateStore();
         $redis = $this->createMock(RedisClient::class);
         $redis->method('eval')->willReturn(1);
@@ -146,17 +139,17 @@ final class DocumentExtractionWorkerTest extends TestCase
             stateStore: $store,
             gateway: $gateway,
             redis: $redis,
-            publisher: $publisher,
+            publisher: $this->createStub(AuditEventPublisher::class),
             consumerName: 'extractor-test',
             pdfRasterizer: $rasterizer
         );
-        $worker->processEvent($this->documentDownloadedEvent($auditId, $documentId));
+        $result = $this->runPrepareTask($worker, $this->documentDownloadedEvent($auditId, $documentId), $store);
 
         $this->assertSame(0, $gateway->calls);
-        $this->assertCount(0, $publisher->deadLetters);
-        $this->assertSame('DOCUMENT_EXCEEDS_PAGE_LIMIT', $store->lastRejectedPatch['rejection_reason'] ?? null);
-        $this->assertSame(AuditEvent::TYPE_DOCUMENT_REJECTED, $publisher->published[0]->eventType);
-        $this->assertSame('DOCUMENT_EXCEEDS_PAGE_LIMIT', $publisher->published[0]->payload['rejection_reason'] ?? null);
+        $this->assertSame('mark_rejected', $result['transition']['op'] ?? null);
+        $this->assertSame('DOCUMENT_EXCEEDS_PAGE_LIMIT', $result['transition']['data']['rejection_reason'] ?? null);
+        $this->assertSame(AuditEvent::TYPE_DOCUMENT_REJECTED, $result['event']->eventType);
+        $this->assertSame('DOCUMENT_EXCEEDS_PAGE_LIMIT', $result['event']->payload['rejection_reason'] ?? null);
     }
 
     #[DataProvider('invalidReplayPageCounts')]
@@ -185,7 +178,6 @@ final class DocumentExtractionWorkerTest extends TestCase
 
         $store = new ExtractionRecordingStateStore();
         $store->auditState = ['documents' => [$documentId => $storedDoc]];
-        $publisher = new ExtractionPublisher();
         $blobJson = json_encode(['mime' => 'application/pdf', 'data' => $this->validPdfBase64(), 'duration_ms' => 0]);
 
         $redis = $this->createMock(RedisClient::class);
@@ -207,15 +199,15 @@ final class DocumentExtractionWorkerTest extends TestCase
             stateStore: $store,
             gateway: new StubGeminiGateway([]),
             redis: $redis,
-            publisher: $publisher,
+            publisher: $this->createStub(AuditEventPublisher::class),
             consumerName: 'extractor-test',
             pdfRasterizer: $rasterizer
         );
 
-        $worker->processEvent($event);
+        $result = $this->runPrepareTask($worker, $event, $store);
 
-        $this->assertSame(AuditEvent::TYPE_DOCUMENT_REJECTED, $publisher->published[0]->eventType);
-        $this->assertSame('DOCUMENT_EXCEEDS_PAGE_LIMIT', $publisher->published[0]->payload['rejection_reason'] ?? null);
+        $this->assertSame(AuditEvent::TYPE_DOCUMENT_REJECTED, $result['event']->eventType);
+        $this->assertSame('DOCUMENT_EXCEEDS_PAGE_LIMIT', $result['event']->payload['rejection_reason'] ?? null);
     }
 
     public static function invalidReplayPageCounts(): iterable
@@ -231,7 +223,6 @@ final class DocumentExtractionWorkerTest extends TestCase
         $auditId = AuditEvent::uuidV4();
         $base64 = $this->validPdfBase64();
         $hash = hash('sha256', $base64);
-        $publisher = new ExtractionPublisher();
         $store = new ExtractionRecordingStateStore();
         $blobJson = json_encode(['mime' => 'application/pdf', 'data' => $base64, 'duration_ms' => 0]);
 
@@ -265,25 +256,25 @@ final class DocumentExtractionWorkerTest extends TestCase
             stateStore: $store,
             gateway: $gateway,
             redis: $redisMock,
-            publisher: $publisher,
+            publisher: $this->createStub(AuditEventPublisher::class),
             consumerName: 'extractor-test',
             pdfRasterizer: new PassthroughPdfRasterizer()
         );
 
-        $worker->processEvent($this->documentDownloadedEvent($auditId, $documentId));
+        $result = $this->runPrepareTask($worker, $this->documentDownloadedEvent($auditId, $documentId), $store);
 
         $this->assertSame(0, $gateway->calls);
-        $this->assertCount(1, $publisher->published);
-        $this->assertSame(AuditEvent::TYPE_DOCUMENT_EXTRACTED, $publisher->published[0]->eventType);
-        $this->assertTrue($publisher->published[0]->payload['cache_hit']);
-        $this->assertSame('extraction', $publisher->published[0]->payload['gemini_metrics']['task_type'] ?? null);
-        $this->assertSame('application/pdf', $publisher->published[0]->payload['mime']);
-        $this->assertTrue($publisher->published[0]->payload['gemini_metrics']['cache_hit'] ?? false);
-        $this->assertSame('extraction', $store->lastPatch['gemini_metrics']['task_type'] ?? null);
-        $this->assertTrue($store->lastPatch['gemini_metrics']['cache_hit'] ?? false);
-        $this->assertSame($hash, $publisher->published[0]->payload['document_hash']);
-        $this->assertSame('extracted', $store->lastPatch['status'] ?? null);
-        $this->assertNull($store->forcedResult);
+        $this->assertCount(1, $result['effects']['outbox']);
+        $this->assertSame(AuditEvent::TYPE_DOCUMENT_EXTRACTED, $result['event']->eventType);
+        $this->assertTrue($result['event']->payload['cache_hit']);
+        $this->assertSame('extraction', $result['event']->payload['gemini_metrics']['task_type'] ?? null);
+        $this->assertSame('application/pdf', $result['event']->payload['mime']);
+        $this->assertTrue($result['event']->payload['gemini_metrics']['cache_hit'] ?? false);
+        $this->assertSame('mark_extracted', $result['transition']['op'] ?? null);
+        $this->assertSame('extraction', $result['transition']['data']['gemini_metrics']['task_type'] ?? null);
+        $this->assertTrue($result['transition']['data']['gemini_metrics']['cache_hit'] ?? false);
+        $this->assertSame($hash, $result['event']->payload['document_hash']);
+        $this->assertSame('extracted', $result['transition']['data']['status'] ?? null);
     }
 
     public function testCacheMissCallsGeminiStoresCacheAndPublishesResult(): void
@@ -292,7 +283,6 @@ final class DocumentExtractionWorkerTest extends TestCase
         $auditId = AuditEvent::uuidV4();
         $base64 = $this->validPdfBase64();
         $hash = hash('sha256', $base64);
-        $publisher = new ExtractionPublisher();
         $store = new ExtractionRecordingStateStore();
         $blobJson = json_encode(['mime' => 'application/pdf', 'data' => $base64, 'duration_ms' => 0]);
 
@@ -313,12 +303,12 @@ final class DocumentExtractionWorkerTest extends TestCase
             stateStore: $store,
             gateway: $gateway,
             redis: $redisMock,
-            publisher: $publisher,
+            publisher: $this->createStub(AuditEventPublisher::class),
             consumerName: 'extractor-test',
             pdfRasterizer: new PassthroughPdfRasterizer()
         );
 
-        $worker->processEvent($this->documentDownloadedEvent($auditId, $documentId));
+        $result = $this->runPrepareTask($worker, $this->documentDownloadedEvent($auditId, $documentId), $store);
 
         $this->assertSame(1, $gateway->calls);
         $this->assertArrayHasKey('fields', $gateway->lastResponseSchema['properties'] ?? []);
@@ -330,14 +320,14 @@ final class DocumentExtractionWorkerTest extends TestCase
         $this->assertGreaterThan(0, $gateway->lastGenerationOverrides['maxOutputTokens']);
         $this->assertSame('extraction', $gateway->lastDebugContext['task_type'] ?? null);
         $this->assertStringNotContainsString('Para VigenciaEntrega', $gateway->lastPrompt);
-        $this->assertFalse($publisher->published[0]->payload['cache_hit']);
-        $this->assertSame('extraction', $publisher->published[0]->payload['gemini_metrics']['task_type'] ?? null);
-        $this->assertSame('STOP', $publisher->published[0]->payload['gemini_metrics']['finish_reason'] ?? null);
-        $this->assertSame('T38250701547', $publisher->published[0]->payload['extraction_result']['fields']['NumeroFactura']['valor']);
-        $this->assertSame('ITEM A', $publisher->published[0]->payload['extraction_result']['items'][0]['NombreArticulo']['valor']);
-        $this->assertArrayHasKey('prompt_context_hash', $publisher->published[0]->payload);
-        $this->assertSame(64, strlen($publisher->published[0]->payload['prompt_context_hash']));
-        $this->assertArrayNotHasKey('target_context_hash', $publisher->published[0]->payload);
+        $this->assertFalse($result['event']->payload['cache_hit']);
+        $this->assertSame('extraction', $result['event']->payload['gemini_metrics']['task_type'] ?? null);
+        $this->assertSame('STOP', $result['event']->payload['gemini_metrics']['finish_reason'] ?? null);
+        $this->assertSame('T38250701547', $result['event']->payload['extraction_result']['fields']['NumeroFactura']['valor']);
+        $this->assertSame('ITEM A', $result['event']->payload['extraction_result']['items'][0]['NombreArticulo']['valor']);
+        $this->assertArrayHasKey('prompt_context_hash', $result['event']->payload);
+        $this->assertSame(64, strlen($result['event']->payload['prompt_context_hash']));
+        $this->assertArrayNotHasKey('target_context_hash', $result['event']->payload);
     }
 
     public function testDownloadedBlobHashMismatchThrowsRuntimeExceptionBeforeGemini(): void
@@ -345,7 +335,7 @@ final class DocumentExtractionWorkerTest extends TestCase
         $documentId = AuditEvent::uuidV4();
         $auditId = AuditEvent::uuidV4();
         $base64 = $this->validPdfBase64();
-        $publisher = new ExtractionPublisher();
+        $store = new ExtractionRecordingStateStore();
         $redisMock = $this->createMock(RedisClient::class);
         $redisMock->method('eval')->willReturn(1);
         $redisMock->method('get')->willReturn(json_encode([
@@ -357,10 +347,10 @@ final class DocumentExtractionWorkerTest extends TestCase
 
         $gateway = new StubGeminiGateway($this->geminiStructuredOutputResponse());
         $worker = new DocumentExtractionWorker(
-            stateStore: new ExtractionRecordingStateStore(),
+            stateStore: $store,
             gateway: $gateway,
             redis: $redisMock,
-            publisher: $publisher,
+            publisher: $this->createStub(AuditEventPublisher::class),
             consumerName: 'extractor-test',
             pdfRasterizer: new PassthroughPdfRasterizer()
         );
@@ -369,12 +359,11 @@ final class DocumentExtractionWorkerTest extends TestCase
         $this->expectExceptionMessage('document_hash no coincide con el BLOB descargado');
 
         try {
-            $worker->processEvent($this->documentDownloadedEvent($auditId, $documentId, [
+            $this->runPrepareTask($worker, $this->documentDownloadedEvent($auditId, $documentId, [
                 'document_hash' => str_repeat('a', 64),
-            ]));
+            ]), $store);
         } finally {
             $this->assertSame(0, $gateway->calls);
-            $this->assertCount(0, $publisher->published);
         }
     }
 
@@ -383,7 +372,6 @@ final class DocumentExtractionWorkerTest extends TestCase
         $documentId = AuditEvent::uuidV4();
         $auditId = AuditEvent::uuidV4();
         $base64 = $this->validPdfBase64();
-        $publisher = new ExtractionPublisher();
         $store = new ExtractionRecordingStateStore();
 
         $redisMock = $this->createMock(RedisClient::class);
@@ -411,25 +399,25 @@ final class DocumentExtractionWorkerTest extends TestCase
             stateStore: $store,
             gateway: $gateway,
             redis: $redisMock,
-            publisher: $publisher,
+            publisher: $this->createStub(AuditEventPublisher::class),
             consumerName: 'extractor-test',
             pdfRasterizer: new PassthroughPdfRasterizer()
         );
 
-        $worker->processEvent($this->documentDownloadedEvent($auditId, $documentId, [
+        $result = $this->runPrepareTask($worker, $this->documentDownloadedEvent($auditId, $documentId, [
             'tipo_documento' => 'AUTORIZACION',
             'extraction_contract' => $contract,
             'fields_config' => $fieldsConfig,
             'visual_checks' => [],
             'contract_hash' => $contract['contract_hash'],
-        ]));
+        ]), $store);
 
         $this->assertArrayHasKey('fields', $gateway->lastResponseSchema['properties'] ?? []);
         $this->assertArrayNotHasKey('items', $gateway->lastResponseSchema['properties'] ?? []);
         $this->assertArrayNotHasKey('visual_checks', $gateway->lastResponseSchema['properties'] ?? []);
         $this->assertStringNotContainsString('Campos para `items`', $gateway->lastPrompt);
-        $this->assertSame([], $publisher->published[0]->payload['extraction_result']['items']);
-        $this->assertSame([], $publisher->published[0]->payload['extraction_result']['visual_checks']);
+        $this->assertSame([], $result['event']->payload['extraction_result']['items']);
+        $this->assertSame([], $result['event']->payload['extraction_result']['visual_checks']);
     }
 
     public function testDynamicContractWithoutHeaderFieldsOmitsFieldsInSchema(): void
@@ -437,8 +425,7 @@ final class DocumentExtractionWorkerTest extends TestCase
         $documentId = AuditEvent::uuidV4();
         $auditId = AuditEvent::uuidV4();
         $base64 = $this->validPdfBase64();
-        $publisher = new ExtractionPublisher();
-
+        $store = new ExtractionRecordingStateStore();
         $redisMock = $this->createMock(RedisClient::class);
         $redisMock->method('eval')->willReturn(1);
         $redisMock->method('get')
@@ -461,26 +448,26 @@ final class DocumentExtractionWorkerTest extends TestCase
         ));
 
         $worker = new DocumentExtractionWorker(
-            stateStore: new ExtractionRecordingStateStore(),
+            stateStore: $store,
             gateway: $gateway,
             redis: $redisMock,
-            publisher: $publisher,
+            publisher: $this->createStub(AuditEventPublisher::class),
             consumerName: 'extractor-test',
             pdfRasterizer: new PassthroughPdfRasterizer()
         );
 
-        $worker->processEvent($this->documentDownloadedEvent($auditId, $documentId, [
+        $result = $this->runPrepareTask($worker, $this->documentDownloadedEvent($auditId, $documentId, [
             'extraction_contract' => $contract,
             'fields_config' => $fieldsConfig,
             'visual_checks' => [],
             'contract_hash' => $contract['contract_hash'],
-        ]));
+        ]), $store);
 
         $this->assertArrayNotHasKey('fields', $gateway->lastResponseSchema['properties'] ?? []);
         $this->assertArrayHasKey('items', $gateway->lastResponseSchema['properties'] ?? []);
         $this->assertStringNotContainsString('Campos para `fields`', $gateway->lastPrompt);
-        $this->assertSame([], $publisher->published[0]->payload['extraction_result']['fields']);
-        $this->assertSame('ITEM A', $publisher->published[0]->payload['extraction_result']['items'][0]['NombreArticulo']['valor']);
+        $this->assertSame([], $result['event']->payload['extraction_result']['fields']);
+        $this->assertSame('ITEM A', $result['event']->payload['extraction_result']['items'][0]['NombreArticulo']['valor']);
     }
 
     public function testFlatSchemaHasDirectPrimitiveTypes(): void
@@ -541,7 +528,6 @@ final class DocumentExtractionWorkerTest extends TestCase
         $documentId = AuditEvent::uuidV4();
         $auditId = AuditEvent::uuidV4();
         $base64 = $this->validPdfBase64();
-        $publisher = new ExtractionPublisher();
         $store = new ExtractionRecordingStateStore();
 
         $redisMock = $this->createMock(RedisClient::class);
@@ -572,18 +558,18 @@ final class DocumentExtractionWorkerTest extends TestCase
             stateStore: $store,
             gateway: $gateway,
             redis: $redisMock,
-            publisher: $publisher,
+            publisher: $this->createStub(AuditEventPublisher::class),
             consumerName: 'extractor-test',
             pdfRasterizer: new PassthroughPdfRasterizer()
         );
 
-        $worker->processEvent($this->documentDownloadedEvent($auditId, $documentId, [
+        $this->runPrepareTask($worker, $this->documentDownloadedEvent($auditId, $documentId, [
             'tipo_documento' => 'AUTORIZACION',
             'extraction_contract' => $contract,
             'fields_config' => $fieldsConfig,
             'visual_checks' => $visualChecks,
             'contract_hash' => $contract['contract_hash'],
-        ]));
+        ]), $store);
 
         $this->assertStringContainsString('VigenciaEntrega: Vigencia visible', $gateway->lastPrompt);
     }
@@ -593,7 +579,6 @@ final class DocumentExtractionWorkerTest extends TestCase
         $documentId = AuditEvent::uuidV4();
         $auditId = AuditEvent::uuidV4();
         $base64 = $this->validPdfBase64();
-        $publisher = new ExtractionPublisher();
         $store = new ExtractionRecordingStateStore();
 
         $redisMock = $this->createMock(RedisClient::class);
@@ -618,7 +603,7 @@ final class DocumentExtractionWorkerTest extends TestCase
             stateStore: $store,
             gateway: $gateway,
             redis: $redisMock,
-            publisher: $publisher,
+            publisher: $this->createStub(AuditEventPublisher::class),
             consumerName: 'extractor-test',
             pdfRasterizer: new PassthroughPdfRasterizer()
         );
@@ -626,7 +611,7 @@ final class DocumentExtractionWorkerTest extends TestCase
         $contract = $this->extractionContract();
         $contract['field_groups']['fields'] = ['TipoDocumentoPaciente', 'DocumentoPaciente', 'NombrePaciente'];
 
-        $worker->processEvent($this->documentDownloadedEvent($auditId, $documentId, [
+        $this->runPrepareTask($worker, $this->documentDownloadedEvent($auditId, $documentId, [
             'extraction_contract' => $contract,
             'fields_config' => [
                 ['campoNombre' => 'TipoDocumentoPaciente', 'tipoCampo' => 'E', 'tipoDato' => 'identity_doc_type'],
@@ -634,7 +619,7 @@ final class DocumentExtractionWorkerTest extends TestCase
                 ['campoNombre' => 'NombrePaciente', 'tipoCampo' => 'S', 'tipoDato' => 'person_name'],
             ],
             'contract_hash' => hash('sha256', json_encode($contract, JSON_THROW_ON_ERROR)),
-        ]));
+        ]), $store);
 
         $this->assertStringContainsString('Regla de identidad', $gateway->lastPrompt);
         $this->assertStringContainsString('TipoDocumentoPaciente, DocumentoPaciente, NombrePaciente', $gateway->lastPrompt);
@@ -643,55 +628,51 @@ final class DocumentExtractionWorkerTest extends TestCase
         $this->assertStringNotContainsString('Campos de cabecera esperados', $gateway->lastPrompt);
     }
 
-    public function testDoesNotPublishWhenStateStoreReturnsFalse(): void
+    public function testPrepareTaskThrowsWhenDocumentStateIsMissing(): void
     {
-        $publisher = new ExtractionPublisher();
-        $store = new ExtractionRecordingStateStore(false);
-        $base64 = $this->validPdfBase64();
-        $blobJson = json_encode(['mime' => 'application/pdf', 'data' => $base64, 'duration_ms' => 0]);
+        $store = new ExtractionRecordingStateStore();
+        $store->auditState = ['documents' => []];
 
         $redisMock = $this->createMock(RedisClient::class);
-        $redisMock->method('eval')->willReturn(1);
-        $redisMock->method('get')
-            ->willReturnCallback(function (string $key) use ($blobJson) {
-                if (str_starts_with($key, 'audit:blob:')) {
-                    return $blobJson;
-                }
-                // extraction cache hit
-                return json_encode([
-                    'extracted' => [
-                        'document_conformity' => [
-                            'matches_expected_type' => true,
-                            'detected_type' => null,
-                            'justification' => null,
-                        ],
-                        'fields' => ['NumeroFactura' => 'T38250701547'],
-                        'items' => [],
-                        'visual_checks' => [],
-                        'document_quality' => 'legible',
-                        'quality_notes' => [],
-                    ],
-                    'page_count' => 1,
-                ]);
-            });
+        $redisMock->expects($this->never())->method('get');
+        $redisMock->expects($this->never())->method('set');
 
+        $gateway = new StubGeminiGateway([]);
         $worker = new DocumentExtractionWorker(
             stateStore: $store,
-            gateway: new StubGeminiGateway([]),
+            gateway: $gateway,
             redis: $redisMock,
-            publisher: $publisher,
+            publisher: $this->createStub(AuditEventPublisher::class),
             consumerName: 'extractor-test',
             pdfRasterizer: new PassthroughPdfRasterizer()
         );
 
         $this->expectException(RuntimeException::class);
-        $this->expectExceptionMessage('No se pudo persistir la extracción');
+        $this->expectExceptionMessage('document_state_missing');
 
         try {
-            $worker->processEvent($this->documentDownloadedEvent(AuditEvent::uuidV4(), AuditEvent::uuidV4()));
+            $this->runPrepareTask($worker, $this->documentDownloadedEvent(AuditEvent::uuidV4(), AuditEvent::uuidV4()), $store);
         } finally {
-            $this->assertCount(0, $publisher->published);
+            $this->assertSame(0, $gateway->calls);
         }
+    }
+
+    public function testLegacyProcessEventThrowsLogicExceptionBecauseExtractionRequiresV2(): void
+    {
+        $redisMock = $this->createMock(RedisClient::class);
+        $worker = new DocumentExtractionWorker(
+            stateStore: new ExtractionRecordingStateStore(),
+            gateway: new StubGeminiGateway([]),
+            redis: $redisMock,
+            publisher: $this->createStub(AuditEventPublisher::class),
+            consumerName: 'extractor-test',
+            pdfRasterizer: new PassthroughPdfRasterizer()
+        );
+
+        $this->expectException(\LogicException::class);
+        $this->expectExceptionMessage('extraction_worker_requires_execution_v2');
+
+        $worker->processEvent($this->documentDownloadedEvent(AuditEvent::uuidV4(), AuditEvent::uuidV4()));
     }
 
     public function testInvalidGeminiResponseThrowsRuntimeException(): void
@@ -709,11 +690,12 @@ final class DocumentExtractionWorkerTest extends TestCase
                 return null;
             });
 
+        $store = new ExtractionRecordingStateStore();
         $worker = new DocumentExtractionWorker(
-            stateStore: new ExtractionRecordingStateStore(),
+            stateStore: $store,
             gateway: new StubGeminiGateway(['candidates' => []]),
             redis: $redisMock,
-            publisher: new ExtractionPublisher(),
+            publisher: $this->createStub(AuditEventPublisher::class),
             consumerName: 'extractor-test',
             pdfRasterizer: new PassthroughPdfRasterizer()
         );
@@ -721,18 +703,16 @@ final class DocumentExtractionWorkerTest extends TestCase
         $this->expectException(RuntimeException::class);
         $this->expectExceptionMessage('GEMINI_RESPONSE_MISSING_CANDIDATE');
 
-        $worker->processEvent($this->documentDownloadedEvent(AuditEvent::uuidV4(), AuditEvent::uuidV4()));
+        $this->runPrepareTask($worker, $this->documentDownloadedEvent(AuditEvent::uuidV4(), AuditEvent::uuidV4()), $store);
     }
 
     /**
-     * CR-2 FIX: OUTPUT_TRUNCATED ahora produce document_rejected (no excepción + no DLQ).
-     * El worker captura GeminiResponseException no-retryable y publica document_rejected.
+     * CR-2 FIX: OUTPUT_TRUNCATED en prepareTask() produce mark_rejected + document_rejected (sin excepción ni DLQ).
      */
     public function testOutputTruncatedProducesDocumentRejectedNotException(): void
     {
         $auditId    = AuditEvent::uuidV4();
         $documentId = AuditEvent::uuidV4();
-        $publisher  = new ExtractionPublisher();
         $store      = new ExtractionRecordingStateStore();
         $base64     = $this->validPdfBase64();
         $blobJson   = json_encode(['mime' => 'application/pdf', 'data' => $base64, 'duration_ms' => 0]);
@@ -745,33 +725,35 @@ final class DocumentExtractionWorkerTest extends TestCase
             });
         $redisMock->expects($this->never())->method('set');
 
+        $gateway = new StubGeminiGateway(['candidates' => [['finishReason' => 'MAX_TOKENS']]]);
         $worker = new DocumentExtractionWorker(
             stateStore: $store,
-            gateway: new StubThrowingGeminiResponseException(GeminiResponseFailureReason::OUTPUT_TRUNCATED),
+            gateway: $gateway,
             redis: $redisMock,
-            publisher: $publisher,
+            publisher: $this->createStub(AuditEventPublisher::class),
             consumerName: 'extractor-test',
             pdfRasterizer: new PassthroughPdfRasterizer()
         );
 
-        // No debe lanzar excepción — se maneja como document_rejected
-        $worker->processEvent($this->documentDownloadedEvent($auditId, $documentId));
+        $result = $this->runPrepareTask($worker, $this->documentDownloadedEvent($auditId, $documentId), $store);
 
-        $this->assertCount(1, $publisher->published);
-        $this->assertSame(AuditEvent::TYPE_DOCUMENT_REJECTED, $publisher->published[0]->eventType);
-        $this->assertSame('GEMINI_OUTPUT_TRUNCATED', $publisher->published[0]->payload['rejection_reason']);
-        $this->assertSame('document_content', $publisher->published[0]->payload['rejection_class']);
-        $this->assertSame('GEMINI_OUTPUT_TRUNCATED', $store->lastRejectedPatch['rejection_reason'] ?? null);
+        $this->assertFalse($gateway->lastInvalidateDiscard);
+        $this->assertCount(1, $result['effects']['outbox']);
+        $this->assertSame(AuditEvent::TYPE_DOCUMENT_REJECTED, $result['event']->eventType);
+        $this->assertSame('GEMINI_OUTPUT_TRUNCATED', $result['event']->payload['rejection_reason']);
+        $this->assertSame('document_content', $result['event']->payload['rejection_class']);
+        $this->assertSame('mark_rejected', $result['transition']['op'] ?? null);
+        $this->assertSame('GEMINI_OUTPUT_TRUNCATED', $result['transition']['data']['rejection_reason'] ?? null);
+        $this->assertSame(DocumentExtractionWorker::class, $result['transition']['data']['rejection_origin'] ?? null);
     }
 
     /**
-     * CR-2 FIX: PROVIDER_BLOCKED ahora produce document_rejected (no excepción + no DLQ).
+     * CR-2 FIX: PROVIDER_BLOCKED en prepareTask() produce mark_rejected + document_rejected (sin excepción ni DLQ).
      */
     public function testProviderBlockedProducesDocumentRejectedNotException(): void
     {
         $auditId    = AuditEvent::uuidV4();
         $documentId = AuditEvent::uuidV4();
-        $publisher  = new ExtractionPublisher();
         $store      = new ExtractionRecordingStateStore();
         $base64     = $this->validPdfBase64();
         $blobJson   = json_encode(['mime' => 'application/pdf', 'data' => $base64, 'duration_ms' => 0]);
@@ -784,62 +766,83 @@ final class DocumentExtractionWorkerTest extends TestCase
             });
         $redisMock->expects($this->never())->method('set');
 
+        $gateway = new StubGeminiGateway(['promptFeedback' => ['blockReason' => 'SAFETY'], 'candidates' => []]);
         $worker = new DocumentExtractionWorker(
             stateStore: $store,
-            gateway: new StubThrowingGeminiResponseException(GeminiResponseFailureReason::PROVIDER_BLOCKED),
+            gateway: $gateway,
             redis: $redisMock,
-            publisher: $publisher,
+            publisher: $this->createStub(AuditEventPublisher::class),
             consumerName: 'extractor-test',
             pdfRasterizer: new PassthroughPdfRasterizer()
         );
 
-        $worker->processEvent($this->documentDownloadedEvent($auditId, $documentId));
+        $result = $this->runPrepareTask($worker, $this->documentDownloadedEvent($auditId, $documentId), $store);
 
-        $this->assertCount(1, $publisher->published);
-        $this->assertSame(AuditEvent::TYPE_DOCUMENT_REJECTED, $publisher->published[0]->eventType);
-        $this->assertSame('GEMINI_PROVIDER_BLOCKED', $publisher->published[0]->payload['rejection_reason']);
-        $this->assertSame('GEMINI_PROVIDER_BLOCKED', $store->lastRejectedPatch['rejection_reason'] ?? null);
+        $this->assertFalse($gateway->lastInvalidateDiscard);
+        $this->assertCount(1, $result['effects']['outbox']);
+        $this->assertSame(AuditEvent::TYPE_DOCUMENT_REJECTED, $result['event']->eventType);
+        $this->assertSame('GEMINI_PROVIDER_BLOCKED', $result['event']->payload['rejection_reason']);
+        $this->assertSame('mark_rejected', $result['transition']['op'] ?? null);
+        $this->assertSame('GEMINI_PROVIDER_BLOCKED', $result['transition']['data']['rejection_reason'] ?? null);
+        $this->assertSame(DocumentExtractionWorker::class, $result['transition']['data']['rejection_origin'] ?? null);
     }
 
     /**
-     * CR-2 FIX: UNSAFE_FINISH_REASON ahora produce document_rejected (no excepción + no DLQ).
+     * CR-2 FIX: UNSAFE_FINISH_REASON en prepareTask() produce mark_rejected + document_rejected (sin excepción ni DLQ).
      */
     public function testUnsafeFinishReasonProducesDocumentRejectedNotException(): void
     {
         $auditId    = AuditEvent::uuidV4();
         $documentId = AuditEvent::uuidV4();
-        $publisher  = new ExtractionPublisher();
         $store      = new ExtractionRecordingStateStore();
         $base64     = $this->validPdfBase64();
         $blobJson   = json_encode(['mime' => 'application/pdf', 'data' => $base64, 'duration_ms' => 0]);
 
+        $telemetryEvents = [];
         $redisMock = $this->createMock(RedisClient::class);
         $redisMock->method('eval')->willReturn(1);
         $redisMock->method('get')
             ->willReturnCallback(function (string $key) use ($blobJson) {
                 return str_starts_with($key, 'audit:blob:') ? $blobJson : null;
             });
+        $redisMock->method('xAdd')
+            ->willReturnCallback(function (string $stream, array $fields) use (&$telemetryEvents): string {
+                $telemetryEvents[] = json_decode((string) ($fields['event'] ?? ''), true) ?? [];
+                return '1-0';
+            });
         $redisMock->expects($this->never())->method('set');
 
+        $gateway = new StubGeminiGateway(['candidates' => [['finishReason' => 'SAFETY']]]);
         $worker = new DocumentExtractionWorker(
             stateStore: $store,
-            gateway: new StubThrowingGeminiResponseException(GeminiResponseFailureReason::UNSAFE_FINISH_REASON),
+            gateway: $gateway,
             redis: $redisMock,
-            publisher: $publisher,
+            publisher: $this->createStub(AuditEventPublisher::class),
             consumerName: 'extractor-test',
+            telemetryPublisher: new TelemetryPublisher($redisMock),
             pdfRasterizer: new PassthroughPdfRasterizer()
         );
 
-        $worker->processEvent($this->documentDownloadedEvent($auditId, $documentId));
+        $result = $this->runPrepareTask($worker, $this->documentDownloadedEvent($auditId, $documentId), $store);
 
-        $this->assertCount(1, $publisher->published);
-        $this->assertSame(AuditEvent::TYPE_DOCUMENT_REJECTED, $publisher->published[0]->eventType);
-        $this->assertSame('GEMINI_UNSAFE_FINISH', $publisher->published[0]->payload['rejection_reason']);
-        $this->assertSame('GEMINI_UNSAFE_FINISH', $store->lastRejectedPatch['rejection_reason'] ?? null);
+        $rejectedTelemetry = array_values(array_filter(
+            $telemetryEvents,
+            static fn(array $e): bool => ($e['event_type'] ?? null) === 'rejected'
+        ));
+        $this->assertCount(1, $rejectedTelemetry);
+        $this->assertSame('GEMINI_UNSAFE_FINISH', $rejectedTelemetry[0]['meta']['reason'] ?? null);
+        $this->assertSame('GEMINI_RESPONSE_UNSAFE_FINISH_REASON', $rejectedTelemetry[0]['meta']['gemini_reason'] ?? null);
+        $this->assertFalse($gateway->lastInvalidateDiscard);
+        $this->assertCount(1, $result['effects']['outbox']);
+        $this->assertSame(AuditEvent::TYPE_DOCUMENT_REJECTED, $result['event']->eventType);
+        $this->assertSame('GEMINI_UNSAFE_FINISH', $result['event']->payload['rejection_reason']);
+        $this->assertSame('mark_rejected', $result['transition']['op'] ?? null);
+        $this->assertSame('GEMINI_UNSAFE_FINISH', $result['transition']['data']['rejection_reason'] ?? null);
+        $this->assertSame(DocumentExtractionWorker::class, $result['transition']['data']['rejection_origin'] ?? null);
     }
 
     /**
-     * CR-2: MISSING_CANDIDATE es retryable → el worker RE-LANZA la excepción (pipeline retry normal).
+     * CR-2: MISSING_CANDIDATE es retryable → prepareTask() RE-LANZA la excepción (pipeline retry normal).
      */
     public function testMissingCandidateIsRetryableAndRethrows(): void
     {
@@ -853,20 +856,25 @@ final class DocumentExtractionWorkerTest extends TestCase
                 return str_starts_with($key, 'audit:blob:') ? $blobJson : null;
             });
 
+        $store = new ExtractionRecordingStateStore();
+        $gateway = new StubGeminiGateway(['candidates' => []]);
         $worker = new DocumentExtractionWorker(
-            stateStore: new ExtractionRecordingStateStore(),
-            gateway: new StubThrowingGeminiResponseException(GeminiResponseFailureReason::MISSING_CANDIDATE),
+            stateStore: $store,
+            gateway: $gateway,
             redis: $redisMock,
-            publisher: new ExtractionPublisher(),
+            publisher: $this->createStub(AuditEventPublisher::class),
             consumerName: 'extractor-test',
             pdfRasterizer: new PassthroughPdfRasterizer()
         );
 
-        // MISSING_CANDIDATE es retryable → debe relanzar GeminiResponseException
-        $this->expectException(GeminiResponseException::class);
-        $this->expectExceptionMessage('GEMINI_RESPONSE_MISSING_CANDIDATE');
-
-        $worker->processEvent($this->documentDownloadedEvent(AuditEvent::uuidV4(), AuditEvent::uuidV4()));
+        // MISSING_CANDIDATE es retryable → debe relanzar GeminiResponseException e invalidar respuesta
+        try {
+            $this->runPrepareTask($worker, $this->documentDownloadedEvent(AuditEvent::uuidV4(), AuditEvent::uuidV4()), $store);
+            $this->fail('Se esperaba GeminiResponseException');
+        } catch (GeminiResponseException $error) {
+            $this->assertSame('GEMINI_RESPONSE_MISSING_CANDIDATE', $error->getMessage());
+            $this->assertTrue($gateway->lastInvalidateDiscard);
+        }
     }
 
     /**
@@ -895,7 +903,7 @@ final class DocumentExtractionWorkerTest extends TestCase
             stateStore: new ExtractionRecordingStateStore(),
             gateway: new StubGeminiGateway($this->geminiStructuredOutputResponse()),
             redis: $redisMock,
-            publisher: new ExtractionPublisher(),
+            publisher: $this->createStub(AuditEventPublisher::class),
             consumerName: 'extractor-test',
             pdfRasterizer: $rasterizer
         );
@@ -903,7 +911,7 @@ final class DocumentExtractionWorkerTest extends TestCase
         $this->assertInstanceOf(DocumentExtractionWorker::class, $worker);
     }
 
-        public function testMissingTextPartThrowsRuntimeException(): void
+    public function testMissingTextPartThrowsRuntimeException(): void
     {
         $base64 = $this->validPdfBase64();
         $blobJson = json_encode(['mime' => 'application/pdf', 'data' => $base64, 'duration_ms' => 0]);
@@ -930,11 +938,12 @@ final class DocumentExtractionWorkerTest extends TestCase
             ]],
         ];
 
+        $store = new ExtractionRecordingStateStore();
         $worker = new DocumentExtractionWorker(
-            stateStore: new ExtractionRecordingStateStore(),
+            stateStore: $store,
             gateway: new StubGeminiGateway($response),
             redis: $redisMock,
-            publisher: new ExtractionPublisher(),
+            publisher: $this->createStub(AuditEventPublisher::class),
             consumerName: 'extractor-test',
             pdfRasterizer: new PassthroughPdfRasterizer()
         );
@@ -942,7 +951,7 @@ final class DocumentExtractionWorkerTest extends TestCase
         $this->expectException(RuntimeException::class);
         $this->expectExceptionMessage('GEMINI_EXTRACTION_MISSING_TEXT_RESPONSE');
 
-        $worker->processEvent($this->documentDownloadedEvent(AuditEvent::uuidV4(), AuditEvent::uuidV4()));
+        $this->runPrepareTask($worker, $this->documentDownloadedEvent(AuditEvent::uuidV4(), AuditEvent::uuidV4()), $store);
     }
 
     public function testInvalidJsonInResponseThrowsRuntimeException(): void
@@ -972,11 +981,12 @@ final class DocumentExtractionWorkerTest extends TestCase
             ]],
         ];
 
+        $store = new ExtractionRecordingStateStore();
         $worker = new DocumentExtractionWorker(
-            stateStore: new ExtractionRecordingStateStore(),
+            stateStore: $store,
             gateway: new StubGeminiGateway($response),
             redis: $redisMock,
-            publisher: new ExtractionPublisher(),
+            publisher: $this->createStub(AuditEventPublisher::class),
             consumerName: 'extractor-test',
             pdfRasterizer: new PassthroughPdfRasterizer()
         );
@@ -984,7 +994,7 @@ final class DocumentExtractionWorkerTest extends TestCase
         $this->expectException(RuntimeException::class);
         $this->expectExceptionMessage('GEMINI_EXTRACTION_INVALID_JSON');
 
-        $worker->processEvent($this->documentDownloadedEvent(AuditEvent::uuidV4(), AuditEvent::uuidV4()));
+        $this->runPrepareTask($worker, $this->documentDownloadedEvent(AuditEvent::uuidV4(), AuditEvent::uuidV4()), $store);
     }
 
     public function testInvalidDocumentPublishesDocumentRejectedAndSkipsGemini(): void
@@ -992,7 +1002,6 @@ final class DocumentExtractionWorkerTest extends TestCase
         $documentId = AuditEvent::uuidV4();
         $auditId = AuditEvent::uuidV4();
         $invalidBase64 = base64_encode('not-a-pdf');
-        $publisher = new ExtractionPublisher();
         $store = new ExtractionRecordingStateStore();
         $blobJson = json_encode(['mime' => 'application/pdf', 'data' => $invalidBase64, 'duration_ms' => 0]);
 
@@ -1012,26 +1021,27 @@ final class DocumentExtractionWorkerTest extends TestCase
             stateStore: $store,
             gateway: $gateway,
             redis: $redisMock,
-            publisher: $publisher,
+            publisher: $this->createStub(AuditEventPublisher::class),
             consumerName: 'extractor-test',
             pdfRasterizer: new PassthroughPdfRasterizer()
         );
 
-        $worker->processEvent($this->documentDownloadedEvent($auditId, $documentId, [
+        $result = $this->runPrepareTask($worker, $this->documentDownloadedEvent($auditId, $documentId, [
             'document_hash' => hash('sha256', $invalidBase64),
-        ]));
+        ]), $store);
 
         $this->assertSame(0, $gateway->calls);
-        $this->assertSame('UNKNOWN_FILE_SIGNATURE', $store->lastRejectedPatch['rejection_reason'] ?? null);
-        $this->assertSame('document_content', $store->lastRejectedPatch['rejection_class'] ?? null);
+        $this->assertSame('mark_rejected', $result['transition']['op'] ?? null);
+        $this->assertSame('UNKNOWN_FILE_SIGNATURE', $result['transition']['data']['rejection_reason'] ?? null);
+        $this->assertSame('document_content', $result['transition']['data']['rejection_class'] ?? null);
         $this->assertSame(
             DocumentExtractionWorker::class,
-            $store->lastRejectedPatch['rejection_origin'] ?? null
+            $result['transition']['data']['rejection_origin'] ?? null
         );
-        $this->assertSame('FORMULA MEDICA', $store->lastRejectedPatch['document_type'] ?? null);
-        $this->assertCount(1, $publisher->published);
-        $this->assertSame(AuditEvent::TYPE_DOCUMENT_REJECTED, $publisher->published[0]->eventType);
-        $this->assertSame('UNKNOWN_FILE_SIGNATURE', $publisher->published[0]->payload['rejection_reason'] ?? null);
+        $this->assertSame('FORMULA MEDICA', $result['transition']['data']['document_type'] ?? null);
+        $this->assertCount(1, $result['effects']['outbox']);
+        $this->assertSame(AuditEvent::TYPE_DOCUMENT_REJECTED, $result['event']->eventType);
+        $this->assertSame('UNKNOWN_FILE_SIGNATURE', $result['event']->payload['rejection_reason'] ?? null);
     }
 
     public function testSystemPromptDeduplication(): void
@@ -1039,7 +1049,6 @@ final class DocumentExtractionWorkerTest extends TestCase
         $documentId = AuditEvent::uuidV4();
         $auditId = AuditEvent::uuidV4();
         $base64 = $this->validPdfBase64();
-        $publisher = new ExtractionPublisher();
         $store = new ExtractionRecordingStateStore();
 
         $redisMock = $this->createMock(RedisClient::class);
@@ -1078,18 +1087,18 @@ final class DocumentExtractionWorkerTest extends TestCase
             stateStore: $store,
             gateway: $gateway,
             redis: $redisMock,
-            publisher: $publisher,
+            publisher: $this->createStub(AuditEventPublisher::class),
             consumerName: 'extractor-test',
             pdfRasterizer: new PassthroughPdfRasterizer()
         );
 
-        $worker->processEvent($this->documentDownloadedEvent($auditId, $documentId, [
+        $this->runPrepareTask($worker, $this->documentDownloadedEvent($auditId, $documentId, [
             'tipo_documento' => 'FORMULA MEDICA',
             'extraction_contract' => $contract,
             'fields_config' => $fieldsConfig,
             'system_prompt' => $systemPromptCliente,
             'contract_hash' => $contract['contract_hash'],
-        ]));
+        ]), $store);
 
         $this->assertStringContainsString($noDuplicada, $gateway->lastSystemInstruction);
         $this->assertStringNotContainsString($duplicada, $gateway->lastSystemInstruction);
@@ -1101,7 +1110,6 @@ final class DocumentExtractionWorkerTest extends TestCase
         $documentId = AuditEvent::uuidV4();
         $auditId = AuditEvent::uuidV4();
         $base64 = $this->validPdfBase64();
-        $publisher = new ExtractionPublisher();
         $store = new ExtractionRecordingStateStore();
 
         $redisMock = $this->createMock(RedisClient::class);
@@ -1121,7 +1129,7 @@ final class DocumentExtractionWorkerTest extends TestCase
             stateStore: $store,
             gateway: $gateway,
             redis: $redisMock,
-            publisher: $publisher,
+            publisher: $this->createStub(AuditEventPublisher::class),
             consumerName: 'extractor-test',
             pdfRasterizer: new PassthroughPdfRasterizer()
         );
@@ -1139,10 +1147,10 @@ final class DocumentExtractionWorkerTest extends TestCase
             ],
         ];
 
-        $worker->processEvent($this->documentDownloadedEvent($auditId, $documentId, $payloadOverrides));
+        $result = $this->runPrepareTask($worker, $this->documentDownloadedEvent($auditId, $documentId, $payloadOverrides), $store);
 
-        $this->assertCount(1, $publisher->published);
-        $warnings = $publisher->published[0]->payload['extraction_result']['extraction_warnings'] ?? [];
+        $this->assertCount(1, $result['effects']['outbox']);
+        $warnings = $result['event']->payload['extraction_result']['extraction_warnings'] ?? [];
         $this->assertCount(1, $warnings);
         $this->assertSame('ITEM_SEGMENTATION_INCOMPLETE', $warnings[0]['code']);
         $this->assertSame(2, $warnings[0]['expected_items_count']);
@@ -1154,7 +1162,6 @@ final class DocumentExtractionWorkerTest extends TestCase
         $documentId = AuditEvent::uuidV4();
         $auditId = AuditEvent::uuidV4();
         $base64 = $this->validPdfBase64();
-        $publisher = new ExtractionPublisher();
         $store = new ExtractionRecordingStateStore();
 
         $redisMock = $this->createMock(RedisClient::class);
@@ -1174,7 +1181,7 @@ final class DocumentExtractionWorkerTest extends TestCase
             stateStore: $store,
             gateway: $gateway,
             redis: $redisMock,
-            publisher: $publisher,
+            publisher: $this->createStub(AuditEventPublisher::class),
             consumerName: 'extractor-test',
             pdfRasterizer: new PassthroughPdfRasterizer()
         );
@@ -1188,11 +1195,33 @@ final class DocumentExtractionWorkerTest extends TestCase
             ],
         ];
 
-        $worker->processEvent($this->documentDownloadedEvent($auditId, $documentId, $payloadOverrides));
+        $result = $this->runPrepareTask($worker, $this->documentDownloadedEvent($auditId, $documentId, $payloadOverrides), $store);
 
-        $this->assertCount(1, $publisher->published);
-        $warnings = $publisher->published[0]->payload['extraction_result']['extraction_warnings'] ?? [];
+        $this->assertCount(1, $result['effects']['outbox']);
+        $warnings = $result['event']->payload['extraction_result']['extraction_warnings'] ?? [];
         $this->assertCount(0, $warnings);
+    }
+
+    /**
+     * @return array{effects:array<string,mixed>,event:AuditEvent,transition:?array<string,mixed>}
+     */
+    private function runPrepareTask(
+        DocumentExtractionWorker $worker,
+        AuditEvent $event,
+        ?ExtractionRecordingStateStore $store = null
+    ): array {
+        if ($store !== null && $store->auditState === null) {
+            $store->auditState = ['documents' => [(string) $event->documentId => ['status' => 'downloaded']]];
+        }
+        $task = AuditTask::fromEvent(AuditTaskStage::EXTRACTION, $event);
+        $effects = $worker->prepareTask($task);
+        AuditTaskEffects::validate($effects, $task);
+
+        return [
+            'effects' => $effects,
+            'event' => AuditEvent::fromArray($effects['outbox'][0]['event']),
+            'transition' => $effects['state_transitions'][0] ?? null,
+        ];
     }
 
     private function validPdfBase64(): string
@@ -1327,7 +1356,6 @@ final class DocumentExtractionWorkerTest extends TestCase
         $documentId = AuditEvent::uuidV4();
         $auditId = AuditEvent::uuidV4();
         $base64 = $this->validPdfBase64();
-        $publisher = new ExtractionPublisher();
         $store = new ExtractionRecordingStateStore();
 
         $redisMock = $this->createMock(RedisClient::class);
@@ -1340,25 +1368,26 @@ final class DocumentExtractionWorkerTest extends TestCase
         });
 
         $gateway = new StubThrowingGeminiGateway(
-            new RuntimeException('Error HTTP Gemini Structured Output: The document has no pages.', 400)
+            new GeminiOperationException('generate_content', 400, documentRejectionReason: DocumentRejectionReason::EMPTY_PDF_NO_PAGES)
         );
 
         $worker = new DocumentExtractionWorker(
             stateStore: $store,
             gateway: $gateway,
             redis: $redisMock,
-            publisher: $publisher,
+            publisher: $this->createStub(AuditEventPublisher::class),
             consumerName: 'extractor-test',
             pdfRasterizer: new PassthroughPdfRasterizer()
         );
 
-        $worker->processEvent($this->documentDownloadedEvent($auditId, $documentId));
+        $result = $this->runPrepareTask($worker, $this->documentDownloadedEvent($auditId, $documentId), $store);
 
-        $this->assertCount(1, $publisher->published);
-        $this->assertSame(AuditEvent::TYPE_DOCUMENT_REJECTED, $publisher->published[0]->eventType);
-        $this->assertSame('EMPTY_PDF_NO_PAGES', $publisher->published[0]->payload['rejection_reason']);
-        $this->assertSame('document_content', $publisher->published[0]->payload['rejection_class']);
-        $this->assertSame('EMPTY_PDF_NO_PAGES', $store->lastRejectedPatch['rejection_reason']);
+        $this->assertCount(1, $result['effects']['outbox']);
+        $this->assertSame(AuditEvent::TYPE_DOCUMENT_REJECTED, $result['event']->eventType);
+        $this->assertSame('EMPTY_PDF_NO_PAGES', $result['event']->payload['rejection_reason']);
+        $this->assertSame('document_content', $result['event']->payload['rejection_class']);
+        $this->assertSame('mark_rejected', $result['transition']['op'] ?? null);
+        $this->assertSame('EMPTY_PDF_NO_PAGES', $result['transition']['data']['rejection_reason'] ?? null);
     }
 
     public function testGemini400ImageDecodeFailureRejectsDocumentWithGeminiDecodeFailure(): void
@@ -1366,7 +1395,6 @@ final class DocumentExtractionWorkerTest extends TestCase
         $documentId = AuditEvent::uuidV4();
         $auditId = AuditEvent::uuidV4();
         $base64 = $this->validPdfBase64();
-        $publisher = new ExtractionPublisher();
         $store = new ExtractionRecordingStateStore();
 
         $redisMock = $this->createMock(RedisClient::class);
@@ -1379,25 +1407,26 @@ final class DocumentExtractionWorkerTest extends TestCase
         });
 
         $gateway = new StubThrowingGeminiGateway(
-            new RuntimeException('Error HTTP Gemini Structured Output: Image could not be decoded. (INVALID_ARGUMENT)', 400)
+            new GeminiOperationException('generate_content', 400, documentRejectionReason: DocumentRejectionReason::GEMINI_DECODE_FAILURE)
         );
 
         $worker = new DocumentExtractionWorker(
             stateStore: $store,
             gateway: $gateway,
             redis: $redisMock,
-            publisher: $publisher,
+            publisher: $this->createStub(AuditEventPublisher::class),
             consumerName: 'extractor-test',
             pdfRasterizer: new PassthroughPdfRasterizer()
         );
 
-        $worker->processEvent($this->documentDownloadedEvent($auditId, $documentId));
+        $result = $this->runPrepareTask($worker, $this->documentDownloadedEvent($auditId, $documentId), $store);
 
-        $this->assertCount(1, $publisher->published);
-        $this->assertSame(AuditEvent::TYPE_DOCUMENT_REJECTED, $publisher->published[0]->eventType);
-        $this->assertSame('GEMINI_DECODE_FAILURE', $publisher->published[0]->payload['rejection_reason']);
-        $this->assertSame('document_content', $publisher->published[0]->payload['rejection_class']);
-        $this->assertSame('GEMINI_DECODE_FAILURE', $store->lastRejectedPatch['rejection_reason']);
+        $this->assertCount(1, $result['effects']['outbox']);
+        $this->assertSame(AuditEvent::TYPE_DOCUMENT_REJECTED, $result['event']->eventType);
+        $this->assertSame('GEMINI_DECODE_FAILURE', $result['event']->payload['rejection_reason']);
+        $this->assertSame('document_content', $result['event']->payload['rejection_class']);
+        $this->assertSame('mark_rejected', $result['transition']['op'] ?? null);
+        $this->assertSame('GEMINI_DECODE_FAILURE', $result['transition']['data']['rejection_reason'] ?? null);
     }
 
     public function testGemini400GenericInvalidArgumentThrowsTechnicalException(): void
@@ -1405,7 +1434,6 @@ final class DocumentExtractionWorkerTest extends TestCase
         $documentId = AuditEvent::uuidV4();
         $auditId = AuditEvent::uuidV4();
         $base64 = $this->validPdfBase64();
-        $publisher = new ExtractionPublisher();
         $store = new ExtractionRecordingStateStore();
 
         $redisMock = $this->createMock(RedisClient::class);
@@ -1418,22 +1446,21 @@ final class DocumentExtractionWorkerTest extends TestCase
         });
 
         $gateway = new StubThrowingGeminiGateway(
-            new RuntimeException('Error HTTP Gemini Structured Output: Invalid generationConfig schema parameter. (INVALID_ARGUMENT)', 400)
+            new GeminiOperationException('generate_content', 400, documentRejectionReason: null, detail: 'INVALID_ARGUMENT')
         );
 
         $worker = new DocumentExtractionWorker(
             stateStore: $store,
             gateway: $gateway,
             redis: $redisMock,
-            publisher: $publisher,
+            publisher: $this->createStub(AuditEventPublisher::class),
             consumerName: 'extractor-test',
             pdfRasterizer: new PassthroughPdfRasterizer()
         );
 
-        $this->expectException(RuntimeException::class);
-        $this->expectExceptionMessage('Invalid generationConfig schema parameter');
+        $this->expectException(GeminiOperationException::class);
 
-        $worker->processEvent($this->documentDownloadedEvent($auditId, $documentId));
+        $this->runPrepareTask($worker, $this->documentDownloadedEvent($auditId, $documentId), $store);
     }
 
     public function testGemini500ErrorThrowsRuntimeException(): void
@@ -1441,7 +1468,6 @@ final class DocumentExtractionWorkerTest extends TestCase
         $documentId = AuditEvent::uuidV4();
         $auditId = AuditEvent::uuidV4();
         $base64 = $this->validPdfBase64();
-        $publisher = new ExtractionPublisher();
         $store = new ExtractionRecordingStateStore();
 
         $redisMock = $this->createMock(RedisClient::class);
@@ -1454,22 +1480,21 @@ final class DocumentExtractionWorkerTest extends TestCase
         });
 
         $gateway = new StubThrowingGeminiGateway(
-            new RuntimeException('Error HTTP Gemini Structured Output: Internal Server Error', 500)
+            new GeminiOperationException('generate_content', 500, documentRejectionReason: null, detail: 'INTERNAL')
         );
 
         $worker = new DocumentExtractionWorker(
             stateStore: $store,
             gateway: $gateway,
             redis: $redisMock,
-            publisher: $publisher,
+            publisher: $this->createStub(AuditEventPublisher::class),
             consumerName: 'extractor-test',
             pdfRasterizer: new PassthroughPdfRasterizer()
         );
 
-        $this->expectException(RuntimeException::class);
-        $this->expectExceptionMessage('Internal Server Error');
+        $this->expectException(GeminiOperationException::class);
 
-        $worker->processEvent($this->documentDownloadedEvent($auditId, $documentId));
+        $this->runPrepareTask($worker, $this->documentDownloadedEvent($auditId, $documentId), $store);
     }
 }
 
@@ -1477,6 +1502,11 @@ final class StubThrowingGeminiGateway extends GeminiGateway
 {
     public function __construct(private RuntimeException $exception)
     {
+    }
+
+    public function withTask(AuditTask $task, GeminiQuotaBudget $quota, FairAuditTaskQueue $queue): self
+    {
+        return $this;
     }
 
     public function sendWithStructuredOutput(
@@ -1502,11 +1532,22 @@ final class StubGeminiGateway extends GeminiGateway
     public string $lastTaskType = '';
     public array $lastGenerationOverrides = [];
     public array $lastDebugContext = [];
+    public ?bool $lastInvalidateDiscard = null;
     private array $responses = [];
 
     public function __construct(array $response, array $subsequentResponses = [])
     {
         $this->responses = array_merge([$response], $subsequentResponses);
+    }
+
+    public function withTask(AuditTask $task, GeminiQuotaBudget $quota, FairAuditTaskQueue $queue): self
+    {
+        return $this;
+    }
+
+    public function invalidateTaskResponses(bool $discardResponses = true): void
+    {
+        $this->lastInvalidateDiscard = $discardResponses;
     }
 
     public function sendWithStructuredOutput(
@@ -1535,52 +1576,14 @@ final class StubGeminiGateway extends GeminiGateway
 final class ExtractionRecordingStateStore extends AuditStateStore
 {
     public ?array $auditState = null;
-    public array $lastPatch = [];
-    public array $lastRejectedPatch = [];
-    public ?bool $forcedResult = null;
-
-    public function __construct(?bool $forcedResult = null)
-    {
-        $this->forcedResult = $forcedResult;
-    }
-
-    public function getAudit(string $auditId): ?array
-    {
-        return $this->auditState;
-    }
-
-    public function markDocumentExtracted(string $auditId, string $documentId, array $extractionState): bool
-    {
-        $this->lastPatch = $extractionState;
-        return $this->forcedResult ?? true;
-    }
-
-    public function markDocumentRejected(string $auditId, string $documentId, array $patch): bool
-    {
-        $this->lastRejectedPatch = $patch;
-        return $this->forcedResult ?? true;
-    }
-}
-
-final class ExtractionPublisher extends AuditEventPublisher
-{
-    public array $published = [];
-    public array $deadLetters = [];
 
     public function __construct()
     {
     }
 
-    public function publish(AuditEvent $event): string
+    public function getAudit(string $auditId): ?array
     {
-        $this->published[] = $event;
-        return 'stream-' . count($this->published);
-    }
-
-    public function publishDeadLetter(AuditEvent $event): string
-    {
-        $this->deadLetters[] = $event;
-        return 'dlq-' . count($this->deadLetters);
+        return $this->auditState;
     }
 }
 
@@ -1606,27 +1609,5 @@ final class PassthroughPdfRasterizer extends DocumentPdfRasterizer
             'data'  => base64_encode($pdfDataRaw),
             'label' => $label,
         ]];
-    }
-}
-
-final class StubThrowingGeminiResponseException extends GeminiGateway
-{
-    private GeminiResponseFailureReason $reason;
-
-    public function __construct(GeminiResponseFailureReason $reason)
-    {
-        $this->reason = $reason;
-    }
-
-    public function sendWithStructuredOutput(
-        string $prompt,
-        array $files,
-        string $systemInstruction,
-        array $responseSchema,
-        string $taskType,
-        array $generationOverrides = [],
-        ?array $debugContext = null
-    ): array {
-        throw new GeminiResponseException($this->reason, ['task_type' => $taskType]);
     }
 }
